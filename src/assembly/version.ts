@@ -1,5 +1,3 @@
-import DaeLogo from '@/assets/images/dae.jpg'
-import HonkLogo from '@/assets/images/honk.svg'
 import MetacubexLogo from '@/assets/images/metacubex.jpg'
 import { MIHOMO, MIHOMO_CHANNEL } from '@/constant'
 import { fetchWithLocalCache } from '@/helper/cache'
@@ -8,8 +6,7 @@ import { autoUpgradeCore, autoUpgradeDashboard, checkUpgradeCore } from '@/store
 import { activeBackend } from '@/store/setup'
 import type { Backend } from '@/types'
 import { computed, nextTick, ref } from 'vue'
-import { can, core, Core, resetCore } from './backend'
-import { fetchCapabilities, resetCapabilities } from './capabilities'
+import { hasCore } from './backend'
 import { driver } from './driver'
 
 export const version = ref()
@@ -26,32 +23,16 @@ export type BackendProbe = {
 
 export const backendProbe = ref<BackendProbe | undefined>()
 
-const detectCore = (versionString: string): Core => {
-  if (/\bhonk\b/i.test(versionString)) return Core.Honk
-  if (activeBackend.value?.type === 'dae') return Core.Dae
-  if (!versionString) return Core.Unknown
-  return Core.Mihomo
-}
-
-export const coreBrand = computed(() => {
-  switch (core.value) {
-    case Core.Honk:
-      return { logo: HonkLogo, url: 'https://github.com/Glassyiris/honk' }
-    case Core.Dae:
-      return { logo: DaeLogo, url: 'https://github.com/daeuniverse/dae' }
-    default:
-      return {
-        logo: MetacubexLogo,
-        url: MIHOMO_CHANNEL[mihomo.value?.[0] ?? MIHOMO.Meta].url,
-      }
-  }
-})
+export const coreBrand = computed(() => ({
+  logo: MetacubexLogo,
+  url: MIHOMO_CHANNEL[mihomo.value?.[0] ?? MIHOMO.Meta].url,
+}))
 
 export const mihomo = computed<[MIHOMO, string] | undefined>(() => {
-  if (core.value !== Core.Mihomo) return undefined
+  if (!hasCore.value) return undefined
 
-  const match = /(alpha-smart|alpha|beta|meta)-?(\w+)/.exec(version.value)
-  switch (match?.[1]) {
+  const match = /(alpha-smart|alpha|beta|meta)-?(\w+)/i.exec(version.value)
+  switch (match?.[1]?.toLowerCase()) {
     case 'alpha':
       return [MIHOMO.Alpha, match[2] ?? version.value]
     case 'alpha-smart':
@@ -63,19 +44,19 @@ export const mihomo = computed<[MIHOMO, string] | undefined>(() => {
   }
 })
 
-export const restartCore = () => driver().system.restartCore()
+export const restartCore = () => driver.system.restartCore()
 
 export const upgradeCore = (channel: 'release' | 'alpha' | 'auto') =>
-  driver().system.upgradeCore(channel)
+  driver.system.upgradeCore(channel)
 
-export const upgradeUI = () => driver().system.upgradeUI()
+export const upgradeUI = () => driver.system.upgradeUI()
 
 const probeBackendVersion = async (backend: Backend) => {
   const startAt = Date.now()
   let versionString: string
 
   try {
-    versionString = await driver().system.fetchVersion()
+    versionString = await driver.system.fetchVersion()
   } catch (e) {
     if (activeBackend.value?.uuid === backend.uuid) {
       backendProbe.value = {
@@ -91,12 +72,7 @@ const probeBackendVersion = async (backend: Backend) => {
   if (activeBackend.value?.uuid !== backend.uuid) return
 
   version.value = versionString
-  core.value = detectCore(version.value)
-
-  if (backend.type === 'dae') {
-    await fetchCapabilities()
-  }
-
+  hasCore.value = Boolean(versionString) && !/\bhonk\b/i.test(versionString)
   backendProbe.value = {
     uuid: backend.uuid,
     status: 'connected',
@@ -104,7 +80,7 @@ const probeBackendVersion = async (backend: Backend) => {
     message: '',
   }
 
-  if (!can('coreUpdateCheck') || !checkUpgradeCore.value || backend.disableUpgradeCore) return
+  if (!hasCore.value || !checkUpgradeCore.value || backend.disableUpgradeCore) return
 
   isCoreUpdateAvailable.value = await fetchIsCoreUpdateAvailable()
 
@@ -123,8 +99,7 @@ export const coreReady = async () => {
 export const probeActiveBackend = () => {
   const backend = activeBackend.value
 
-  resetCore()
-  resetCapabilities()
+  hasCore.value = false
   version.value = ''
   isCoreUpdateAvailable.value = false
   backendProbe.value = backend
@@ -146,12 +121,16 @@ const fetchIsCoreUpdateAvailable = async () => {
 }
 
 export const checkUIUpdate = async () => {
-  const { tag_name } = await fetchWithLocalCache<{ tag_name: string }>(
-    'https://api.github.com/repos/Zephyruso/zashboard/releases/latest',
+  const release = await fetchWithLocalCache<{ tag_name: string }>(
+    'https://api.github.com/repos/Starfie1d1272/zashboard/releases/latest',
     zashboardVersion.value,
-  )
+  ).catch(() => null)
 
-  isUIUpdateAvailable.value = Boolean(tag_name && tag_name !== `v${zashboardVersion.value}`)
+  if (!release || !/^v\d+\.\d+\.\d+$/.test(release.tag_name)) return
+
+  const latest = release.tag_name.slice(1)
+  isUIUpdateAvailable.value =
+    latest.localeCompare(zashboardVersion.value, 'en', { numeric: true }) > 0
 
   if (isUIUpdateAvailable.value && autoUpgradeDashboard.value) {
     upgradeUI().catch(() => {})

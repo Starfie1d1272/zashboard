@@ -1,5 +1,5 @@
 import { MIN_PROXY_CARD_WIDTH, PROXY_CARD_SIZE } from '@/constant'
-import type { Backend, BackendType } from '@/types'
+import type { Backend } from '@/types'
 import { useMediaQuery } from '@vueuse/core'
 import dayjs from 'dayjs'
 import prettyBytes, { type Options } from 'pretty-bytes'
@@ -28,15 +28,6 @@ export const prettySpeedHelper = (bytes: number, opts?: Options) => {
 
 export const fromNow = (timestamp: string | number) => {
   return dayjs(timestamp).fromNow()
-}
-
-export const prettyUptimeHelper = (seconds: number) => {
-  if (!Number.isFinite(seconds) || seconds < 0) return '-'
-
-  const days = Math.floor(seconds / 86400)
-  const time = dayjs.duration(seconds % 86400, 'seconds').format('HH:mm:ss')
-
-  return days > 0 ? `${days}d ${time}` : time
 }
 
 export const getDashboardSettingsFromStorage = () => {
@@ -137,7 +128,7 @@ const getBackendFromQuery = (
   host: string,
   port: string,
 ): Omit<Backend, 'uuid'> => ({
-  type: (query.get('type') === 'dae' ? 'dae' : 'clash') as BackendType,
+  type: 'clash',
   protocol: getProtocolFromQuery(query),
   secondaryPath: query.get('secondaryPath') || '',
   host,
@@ -152,18 +143,20 @@ const getBackendFromQuery = (
 export const getBackendFromUrl = () => {
   const query = getUrlQuery()
 
-  if (!query.has('hostname')) return null
+  if (!query.has('hostname') || query.get('type') === 'dae') return null
 
   return getBackendFromQuery(query, query.get('hostname') as string, query.get('port') as string)
 }
 
 export const getOriginBackend = () => {
+  const query = getUrlQuery()
+  if (query.get('type') === 'dae') return null
   const { protocol, hostname, port } = window.location
 
   if (protocol !== 'http:' && protocol !== 'https:') return null
 
   return {
-    ...getBackendFromQuery(getUrlQuery(), hostname, port || (protocol === 'https:' ? '443' : '80')),
+    ...getBackendFromQuery(query, hostname, port || (protocol === 'https:' ? '443' : '80')),
     protocol: protocol.slice(0, -1),
   }
 }

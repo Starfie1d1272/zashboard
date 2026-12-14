@@ -22,7 +22,7 @@ export const initSmartWeights = async () => {
   let smartWeights: Record<string, NodeRank[]> | null = null
 
   try {
-    smartWeights = await driver().proxies.fetchSmartWeights()
+    smartWeights = await driver.proxies.fetchSmartWeights()
   } catch {
     smartWeights = null
   }

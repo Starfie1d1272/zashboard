@@ -1,12 +1,10 @@
 import type { ProbeResult } from '@/helper/connectivity'
 import type {
   Backend,
-  BackendType,
   Config,
   Connection,
   ConnectionRawMessage,
   DNSQuery,
-  HonkStats,
   Log,
   NodeRank,
   Proxy,
@@ -37,7 +35,6 @@ export interface RulesPayload {
 
 export interface ConnectionsPayload {
   connections: ConnectionRawMessage[]
-  closed?: ConnectionRawMessage[]
   downloadTotal?: number
   uploadTotal?: number
 }
@@ -51,23 +48,6 @@ export interface TrafficSample {
 
 export interface MemorySample {
   inuse: number
-}
-
-export interface HistorySample {
-  at: number
-  value: number
-}
-
-export interface MetricsHistory {
-  download: HistorySample[]
-  upload: HistorySample[]
-  memory: HistorySample[]
-  connections: HistorySample[]
-}
-
-export interface ConnectionsFilter {
-  type?: 'tcp' | 'udp'
-  src?: string
 }
 
 export interface ConnectionAccessor {
@@ -93,12 +73,7 @@ export interface ConnectionAccessor {
 }
 
 export interface SystemDriver {
-  probe(
-    backend: Backend,
-    timeout: number,
-    signal?: AbortSignal,
-    authenticate?: boolean,
-  ): Promise<ProbeResult>
+  probe(backend: Backend, timeout: number, signal?: AbortSignal): Promise<ProbeResult>
   fetchVersion(): Promise<string>
   upgradeCore(channel: 'release' | 'alpha' | 'auto'): Promise<void>
   restartCore(): Promise<void>
@@ -111,12 +86,6 @@ export interface SystemDriver {
 export interface MetricsDriver {
   traffic(): Stream<TrafficSample>
   memory(): Stream<MemorySample>
-  history?(): Promise<MetricsHistory>
-  fetchRuntimeStats(): Promise<HonkStats>
-}
-
-export interface EventsDriver {
-  subscribe(onEvent: (kind: string, payload: unknown) => void): Subscription
 }
 
 export interface ProxiesDriver {
@@ -157,16 +126,13 @@ export interface ConnectionsDriver {
   accessor: ConnectionAccessor
   subscribe(): Stream<ConnectionsPayload>
   disconnect(id: string): Promise<void>
-  disconnectAll(filter?: ConnectionsFilter): Promise<void>
+  disconnectAll(): Promise<void>
   block(id: string): Promise<void>
 }
 
 export interface Driver {
-  type: BackendType
-  reset?: () => void
   system: SystemDriver
   metrics: MetricsDriver
-  events?: EventsDriver
   proxies: ProxiesDriver
   rules: RulesDriver
   config: ConfigDriver

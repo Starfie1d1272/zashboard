@@ -22,7 +22,7 @@ export const fetchProxies = async () => {
 
   fetchTime = nowTime
 
-  const { proxies, providers } = await driver().proxies.fetch()
+  const { proxies, providers } = await driver.proxies.fetch()
 
   if (fetchTime !== nowTime) {
     return
@@ -95,7 +95,7 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       if (proxyGroup.now === proxyName) return
     }
 
-    await driver().proxies.select(proxyGroupName, proxyName)
+    await driver.proxies.select(proxyGroupName, proxyName)
     proxyMap.value[proxyGroupName].now = proxyName
 
     if (automaticDisconnection.value) {
@@ -109,10 +109,10 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
   }
 }
 
-export const updateProxyProvider = (name: string) => driver().proxies.updateProvider(name)
+export const updateProxyProvider = (name: string) => driver.proxies.updateProvider(name)
 
-export const proxyProviderHealthCheck = (name: string) => driver().proxies.healthCheckProvider(name)
+export const proxyProviderHealthCheck = (name: string) => driver.proxies.healthCheckProvider(name)
 
-export const fetchSmartWeights = () => driver().proxies.fetchSmartWeights()
+export const fetchSmartWeights = () => driver.proxies.fetchSmartWeights()
 
-export const flushSmartGroupWeights = () => driver().proxies.flushSmartWeights()
+export const flushSmartGroupWeights = () => driver.proxies.flushSmartWeights()

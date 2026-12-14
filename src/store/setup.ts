@@ -5,21 +5,18 @@ import { v4 as uuid } from 'uuid'
 import { computed, ref } from 'vue'
 import { sourceIPLabelList } from './settings'
 
-type LegacyBackend = Omit<Partial<Backend>, 'type'> & { type?: string; singboxChannel?: unknown }
+type LegacyBackend = Omit<Backend, 'type'> & { type?: string }
 
-const isLegacyBackend = (item: LegacyBackend) =>
-  !item.type || 'singboxChannel' in item || item.type === 'singbox'
-
-const migrateBackendList = (list: LegacyBackend[]): Backend[] =>
-  list
-    .filter((item) => item.type !== 'singbox')
-    .map((item) => ({ ...(omit(item, 'singboxChannel') as Backend), type: 'clash' }))
-
-export const backendList = useStorage<Backend[]>('setup/api-list', [])
-
-if ((backendList.value as LegacyBackend[]).some(isLegacyBackend)) {
-  backendList.value = migrateBackendList(backendList.value as LegacyBackend[])
-}
+// Keep entries from other backends intact for users sharing storage with older builds.
+const storedBackends = useStorage<LegacyBackend[]>('setup/api-list', [])
+export const backendList = computed(() =>
+  storedBackends.value
+    .filter((item) => !item.type || item.type === 'clash')
+    .map((item): Backend => {
+      if (item.type === 'clash' && !('singboxChannel' in item)) return item as Backend
+      return { ...omit(item, 'singboxChannel'), type: 'clash' }
+    }),
+)
 
 export const activeUuid = useStorage<string>('setup/active-uuid', '')
 
@@ -78,7 +75,7 @@ export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
 
   const id = uuid()
 
-  backendList.value.push({
+  storedBackends.value.push({
     ...backend,
     uuid: id,
   })
@@ -87,9 +84,9 @@ export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
 }
 
 export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
-  const index = backendList.value.findIndex((end) => end.uuid === uuid)
+  const index = storedBackends.value.findIndex((end) => end.uuid === uuid)
   if (index !== -1) {
-    backendList.value[index] = {
+    storedBackends.value[index] = {
       ...backend,
       uuid,
     }
@@ -99,7 +96,7 @@ export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
 export const removeBackend = (uuid: string) => {
   const wasActive = activeUuid.value === uuid
 
-  backendList.value = backendList.value.filter((end) => end.uuid !== uuid)
+  storedBackends.value = storedBackends.value.filter((end) => end.uuid !== uuid)
 
   if (wasActive) {
     setActiveBackend(backendList.value[0]?.uuid ?? '')

@@ -87,24 +87,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         section: 'settingsSectionCoreOperations',
       },
       {
-        key: `${SETTINGS_MENU_KEY.backend}.daeConfigSources`,
-        label: 'daeConfigSources',
-        section: 'settingsSectionCoreOperations',
-        keywords: ['dae', 'config'],
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.daeRuntime`,
-        label: 'daeRuntime',
-        section: 'settingsSectionCoreOperations',
-        keywords: ['dae', 'runtime', 'log', 'suspend'],
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.daeGeoData`,
-        label: 'daeGeoData',
-        section: 'settingsSectionCoreOperations',
-        keywords: ['dae', 'geodata', 'geosite', 'geoip'],
-      },
-      {
         key: `${SETTINGS_MENU_KEY.backend}.dnsQuery`,
         label: 'DNSQuery',
         section: 'settingsSectionDiagnostics',
@@ -268,11 +250,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
       {
         key: `${SETTINGS_MENU_KEY.general}.shortcuts`,
         label: 'keyboardShortcuts',
-        section: 'settingsSectionInteraction',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.general}.displayAllFeatures`,
-        label: 'displayAllFeatures',
         section: 'settingsSectionInteraction',
       },
     ],

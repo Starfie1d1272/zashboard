@@ -6,7 +6,6 @@ import {
   disconnectAllClashAPI,
   disconnectClashByIdAPI,
   fetchClashVersion,
-  fetchHonkStatsAPI,
   fetchProxiesAPI,
   fetchProxyGroupLatencyAPI,
   fetchProxyLatencyAPI,
@@ -39,7 +38,7 @@ import {
 } from '@/api/clash'
 import { proxyMap } from '@/assembly/proxies/state'
 import { PROXY_TYPE } from '@/constant'
-import type { ClashConnectionRawMessage, Connection, Log } from '@/types'
+import type { ClashConnectionRawMessage, Log } from '@/types'
 import { head } from 'lodash'
 import { shallowRef, watch } from 'vue'
 import type {
@@ -52,8 +51,6 @@ import type {
 } from './types'
 
 const done = (request: Promise<unknown>): Promise<void> => request.then(() => undefined)
-
-const asClash = (connection: Connection) => connection as ClashConnectionRawMessage
 
 const getNetwork = (c: ClashConnectionRawMessage) => {
   const { destinationPort, sniffHost, network } = c.metadata
@@ -72,57 +69,55 @@ const getFinalProxyType = (c: ClashConnectionRawMessage) =>
   proxyMap.value[head(c.chains) || '']?.type.toLowerCase()
 
 const accessor: ConnectionAccessor = {
-  chains: (connection) => asClash(connection).chains,
-  download: (connection) => asClash(connection).download,
-  upload: (connection) => asClash(connection).upload,
-  start: (connection) => asClash(connection).start,
+  chains: (connection) => connection.chains,
+  download: (connection) => connection.download,
+  upload: (connection) => connection.upload,
+  start: (connection) => connection.start,
   rule: (connection) => {
-    const clash = asClash(connection)
-
-    return clash.rulePayload ? `${clash.rule}: ${clash.rulePayload}` : clash.rule
+    return connection.rulePayload
+      ? `${connection.rule}: ${connection.rulePayload}`
+      : connection.rule
   },
-  rulePayload: (connection) => asClash(connection).rulePayload,
-  sourceIP: (connection) => asClash(connection).metadata.sourceIP,
-  sourcePort: (connection) => asClash(connection).metadata.sourcePort,
-  network: (connection) => getNetwork(asClash(connection)),
+  rulePayload: (connection) => connection.rulePayload,
+  sourceIP: (connection) => connection.metadata.sourceIP,
+  sourcePort: (connection) => connection.metadata.sourcePort,
+  network: getNetwork,
   networkType: (connection) => {
-    const clash = asClash(connection)
-
-    return `${clash.metadata.type} | ${getNetwork(clash)}`
+    return `${connection.metadata.type} | ${getNetwork(connection)}`
   },
-  hostname: (connection) => getHostname(asClash(connection)),
+  hostname: getHostname,
   host: (connection) => {
-    const clash = asClash(connection)
-    const host = getHostname(clash)
+    const host = getHostname(connection)
 
     if (host.includes(':')) {
-      return `[${host}]:${clash.metadata.destinationPort}`
+      return `[${host}]:${connection.metadata.destinationPort}`
     }
-    return `${host}:${clash.metadata.destinationPort}`
+    return `${host}:${connection.metadata.destinationPort}`
   },
   process: (connection) => {
-    const { metadata } = asClash(connection)
+    const { metadata } = connection
 
     return metadata.process || metadata.processPath?.replace(/^.*[/\\](.*)$/, '$1') || '-'
   },
   destination: (connection) => {
-    const clash = asClash(connection)
-
-    if (getFinalProxyType(clash) === PROXY_TYPE.Direct && clash.metadata.remoteDestination) {
-      return clash.metadata.remoteDestination
+    if (
+      getFinalProxyType(connection) === PROXY_TYPE.Direct &&
+      connection.metadata.remoteDestination
+    ) {
+      return connection.metadata.remoteDestination
     }
 
-    return clash.metadata.destinationIP || clash.metadata.host
+    return connection.metadata.destinationIP || connection.metadata.host
   },
   inboundUser: (connection) => {
-    const { metadata } = asClash(connection)
+    const { metadata } = connection
 
     return metadata.inboundUser || metadata.inboundName || metadata.inboundPort || '-'
   },
-  sniffHost: (connection) => asClash(connection).metadata.sniffHost,
-  remoteAddress: (connection) => asClash(connection).metadata.remoteDestination,
-  isDirect: (connection) => getFinalProxyType(asClash(connection)) === PROXY_TYPE.Direct,
-  smartBlock: (connection) => asClash(connection).metadata.smartBlock,
+  sniffHost: (connection) => connection.metadata.sniffHost,
+  remoteAddress: (connection) => connection.metadata.remoteDestination,
+  isDirect: (connection) => getFinalProxyType(connection) === PROXY_TYPE.Direct,
+  smartBlock: (connection) => connection.metadata.smartBlock,
 }
 
 const subscribeConnections = (): Stream<ConnectionsPayload> => {
@@ -153,8 +148,6 @@ const subscribeConnections = (): Stream<ConnectionsPayload> => {
 }
 
 export const clashDriver: Driver = {
-  type: 'clash',
-
   system: {
     probe: (backend, timeout, signal) => probeClashChannel(backend, timeout, signal),
     fetchVersion: async () => (await fetchClashVersion()).data?.version || '',
@@ -169,7 +162,6 @@ export const clashDriver: Driver = {
   metrics: {
     traffic: () => createClashWebSocket<TrafficSample>('traffic'),
     memory: () => createClashWebSocket<MemorySample>('memory'),
-    fetchRuntimeStats: async () => (await fetchHonkStatsAPI()).data,
   },
 
   proxies: {

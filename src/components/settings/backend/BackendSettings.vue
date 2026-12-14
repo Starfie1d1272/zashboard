@@ -143,38 +143,14 @@
       </div>
     </template>
 
-    <template v-if="showDaeRuntime">
-      <div class="settings-section-label">{{ $t('daeRuntime') }}</div>
-      <div class="settings-grid">
-        <SettingItem
-          :setting-key="k.daeRuntime"
-          class="py-3"
-        >
-          <DaeRuntimePanel />
-        </SettingItem>
-      </div>
-    </template>
-
-    <template v-if="showDaeGeoData">
-      <div class="settings-section-label">{{ $t('daeGeoData') }}</div>
-      <div class="settings-grid">
-        <SettingItem
-          :setting-key="k.daeGeoData"
-          class="py-3"
-        >
-          <DaeGeoDataPanel />
-        </SettingItem>
-      </div>
-    </template>
-
-    <template v-if="showDnsDiagnostics">
+    <template v-if="showDnsQuery">
       <div class="settings-section-label">{{ $t('settingsSectionDiagnostics') }}</div>
       <div class="settings-grid">
         <SettingItem
           :setting-key="k.DNSQuery"
           class="py-3"
         >
-          <DnsDiagnostics />
+          <DnsQuery />
         </SettingItem>
       </div>
     </template>
@@ -182,17 +158,14 @@
 </template>
 
 <script setup lang="ts">
-import { can } from '@/assembly/backend'
-import { daeCapabilities } from '@/assembly/capabilities'
+import { hasCore } from '@/assembly/backend'
 import { configs, updateConfigs } from '@/assembly/config'
 import { coreBrand, isCoreUpdateAvailable } from '@/assembly/version'
 import BackendVersion from '@/components/common/BackendVersion.vue'
 import SelectInput, { type SelectOption } from '@/components/common/SelectInput.vue'
 import BackendPortsGrid from '@/components/settings/backend/BackendPortsGrid.vue'
 import BackendSwitch from '@/components/settings/backend/BackendSwitch.vue'
-import DaeGeoDataPanel from '@/components/dae/DaeGeoDataPanel.vue'
-import DaeRuntimePanel from '@/components/dae/DaeRuntimePanel.vue'
-import DnsDiagnostics from '@/components/settings/backend/DnsDiagnostics.vue'
+import DnsQuery from '@/components/settings/backend/DnsQuery.vue'
 import SettingItem from '@/components/settings/SettingItem.vue'
 import { backendActions } from '@/helper/backend-actions'
 import { useIsSettingVisible } from '@/composables/use-setting-visibility'
@@ -214,8 +187,6 @@ const isVisibleAllowLan = useIsSettingVisible(k.allowLan)
 const isVisibleCheckUpgrade = useIsSettingVisible(k.checkCoreUpgrade)
 const isVisibleAutoUpgrade = useIsSettingVisible(k.autoUpgradeCore)
 const isVisibleDnsQuery = useIsSettingVisible(k.DNSQuery)
-const isVisibleDaeRuntime = useIsSettingVisible(k.daeRuntime)
-const isVisibleDaeGeoData = useIsSettingVisible(k.daeGeoData)
 const canShowTunMode = computed(
   () => isVisibleTunMode.value && !activeBackend.value?.disableTunMode,
 )
@@ -227,26 +198,10 @@ const canShowTunStack = computed(
 const hasVisibleActions = computed(() =>
   backendActions.value.some((action) => isSettingVisible(action.key)),
 )
-const showDaeRuntime = computed(
-  () =>
-    isVisibleDaeRuntime.value &&
-    activeBackend.value?.type === 'dae' &&
-    (can('runtimeSettings') || can('lifecycleControl') || can('datapath')),
-)
-const showDaeGeoData = computed(
-  () =>
-    isVisibleDaeGeoData.value &&
-    activeBackend.value?.type === 'dae' &&
-    daeCapabilities.value?.resources.geodata?.available === true,
-)
-const showDnsDiagnostics = computed(
-  () =>
-    isVisibleDnsQuery.value &&
-    (can('dnsQuery') || can('dnsCache') || can('dnsLog') || can('dnsRules')),
-)
+const showDnsQuery = isVisibleDnsQuery
 const hasVisibleNetworkSettings = computed(
   () =>
-    can('configPatch') &&
+    hasCore.value &&
     !!configs.value &&
     (isVisiblePorts.value ||
       (!!configs.value.tun && canShowTunMode.value) ||
@@ -255,7 +210,7 @@ const hasVisibleNetworkSettings = computed(
 )
 const hasVisibleUpgradeSettings = computed(
   () =>
-    can('configPatch') &&
+    hasCore.value &&
     !!configs.value &&
     !activeBackend.value?.disableUpgradeCore &&
     (isVisibleCheckUpgrade.value || (checkUpgradeCore.value && isVisibleAutoUpgrade.value)),
@@ -266,9 +221,7 @@ const hasVisibleItems = computed(
     hasVisibleActions.value ||
     hasVisibleNetworkSettings.value ||
     hasVisibleUpgradeSettings.value ||
-    showDaeRuntime.value ||
-    showDaeGeoData.value ||
-    showDnsDiagnostics.value,
+    showDnsQuery.value,
 )
 
 const handlerCheckUpgradeCoreChange = () => {

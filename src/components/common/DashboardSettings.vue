@@ -205,7 +205,7 @@
 
 <script setup lang="ts">
 import { deleteSyncedSettings, setSyncedSettings } from '@/assembly/storage'
-import { can } from '@/assembly/backend'
+import { hasCore } from '@/assembly/backend'
 import {
   autoImportSettings,
   autoSyncSettings,
@@ -250,7 +250,7 @@ withDefaults(
 const inputRef = ref<HTMLInputElement>()
 const dashboardSettingsDialogShow = ref(false)
 const isStorageSubmitting = ref(false)
-const showSyncSettings = computed(() => can('syncSettings'))
+const showSyncSettings = computed(() => hasCore.value)
 
 const { showTip } = useTooltip()
 const { t } = useI18n()

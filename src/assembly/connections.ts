@@ -8,7 +8,7 @@ import { watchOnce } from '@vueuse/core'
 import dayjs from 'dayjs'
 import * as ipaddr from 'ipaddr.js'
 import { ref, shallowRef, watch } from 'vue'
-import { driver, type ConnectionAccessor, type ConnectionsFilter } from './driver'
+import { driver, type ConnectionAccessor } from './driver'
 
 export type ConnectionDisplayOptions = {
   mode: 'card' | 'table'
@@ -23,14 +23,13 @@ export const downloadTotal = ref(0)
 export const uploadTotal = ref(0)
 export const isPaused = ref(false)
 
-export const connectionAccessor = (): ConnectionAccessor => driver().connections.accessor
+export const connectionAccessor = (): ConnectionAccessor => driver.connections.accessor
 
-export const disconnectById = (id: string) => driver().connections.disconnect(id)
+export const disconnectById = (id: string) => driver.connections.disconnect(id)
 
-export const disconnectAll = (filter?: ConnectionsFilter) =>
-  driver().connections.disconnectAll(filter)
+export const disconnectAll = () => driver.connections.disconnectAll()
 
-export const blockConnectionById = (id: string) => driver().connections.block(id)
+export const blockConnectionById = (id: string) => driver.connections.block(id)
 
 let cancel: (() => void) | undefined
 
@@ -38,7 +37,7 @@ export const initConnections = () => {
   stopConnections()
 
   const accessor = connectionAccessor()
-  const source = driver().connections.subscribe()
+  const source = driver.connections.subscribe()
   let previousMap = new Map<string, Connection>()
 
   const unwatch = watch(source.data, (payload) => {
@@ -73,17 +72,9 @@ export const initConnections = () => {
 
     activeConnections.value = active
 
-    const known = new Set(closedConnections.value.map((connection) => connection.id))
-    const reported = (payload.closed ?? []).filter(
-      (connection) => !known.has(connection.id) && !currentMap.has(connection.id),
-    ) as Connection[]
-    const batch = closed.concat(
-      reported.filter((connection) => !closed.some((item) => item.id === connection.id)),
-    )
-
-    if (batch.length > 0) {
-      closedConnections.value = closedConnections.value.concat(batch).slice(-500)
-      closedBatch.value = batch
+    if (closed.length > 0) {
+      closedConnections.value = closedConnections.value.concat(closed).slice(-500)
+      closedBatch.value = closed
     }
   })
 

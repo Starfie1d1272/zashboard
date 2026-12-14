@@ -124,7 +124,7 @@ const handleSubmit = async (setupForm: SetupForm) => {
   isSubmitting.value = true
 
   try {
-    const result = await probeBackend({ uuid: '', ...setupForm }, undefined, undefined, true)
+    const result = await probeBackend({ uuid: '', ...setupForm })
 
     if (!result.ok) {
       if (result.kind !== 'unauthorized' && setupForm === form.value) {
@@ -146,7 +146,7 @@ const handleSubmit = async (setupForm: SetupForm) => {
 
 const detectBackend = async (candidates: SetupForm[], signal: AbortSignal) => {
   const probes = candidates.map((candidate) =>
-    probeBackend({ uuid: '', ...candidate }, undefined, signal, true),
+    probeBackend({ uuid: '', ...candidate }, undefined, signal),
   )
 
   for (const [index, probe] of probes.entries()) {

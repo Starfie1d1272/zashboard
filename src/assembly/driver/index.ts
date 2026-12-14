@@ -1,17 +1,2 @@
-import { activeBackend } from '@/store/setup'
-import type { Backend, BackendType } from '@/types'
-import { clashDriver } from './clash'
-import { daeDriver } from './dae'
-import type { Driver } from './types'
-
-const drivers: Record<BackendType, Driver> = {
-  clash: clashDriver,
-  dae: daeDriver,
-}
-
-export const driverFor = (backend?: Backend | null) =>
-  drivers[backend?.type as BackendType] ?? clashDriver
-
-export const driver = () => driverFor(activeBackend.value)
-
+export { clashDriver as driver } from './clash'
 export * from './types'

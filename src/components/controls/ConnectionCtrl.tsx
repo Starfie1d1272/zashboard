@@ -1,4 +1,3 @@
-import { can } from '@/assembly/backend'
 import { activeConnections, disconnectAll, disconnectById, isPaused } from '@/assembly/connections'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { useTooltip } from '@/composables/use-tooltip'
@@ -31,7 +30,6 @@ import {
   quickFilterRegex,
   renderConnections,
   searchHiddenColumns,
-  sourceIPFilter,
 } from '@/store/connections'
 import { connectionSearchHistory, isConnectionCard } from '@/store/settings'
 import {
@@ -69,18 +67,6 @@ const handlerClickCloseAll = () => {
 
   if (targets.length === activeConnections.value.length) {
     disconnectAll()
-    return
-  }
-
-  const sourceIPs = sourceIPFilter.value
-
-  if (
-    can('connectionsFilterClose') &&
-    sourceIPs?.length === 1 &&
-    !connectionFilter.value &&
-    !quickFilterEnabled.value
-  ) {
-    disconnectAll({ src: sourceIPs[0] })
     return
   }
 
@@ -317,15 +303,13 @@ export default defineComponent({
           >
             {isPaused.value ? <PlayIcon class="h-4 w-4" /> : <PauseIcon class="h-4 w-4" />}
           </button>
-          {can('connectionsClose') && (
-            <button
-              class="btn btn-circle btn-sm"
-              disabled={isClosedOnlyView.value}
-              onClick={handlerClickCloseAll}
-            >
-              <XMarkIcon class="h-4 w-4" />
-            </button>
-          )}
+          <button
+            class="btn btn-circle btn-sm"
+            disabled={isClosedOnlyView.value}
+            onClick={handlerClickCloseAll}
+          >
+            <XMarkIcon class="h-4 w-4" />
+          </button>
         </>
       )
 

@@ -6,7 +6,7 @@ import type { Log, LogWithSeq } from '@/types'
 import dayjs from 'dayjs'
 import { throttle } from 'lodash'
 import { computed, ref, shallowRef, watch } from 'vue'
-import { can, core, Core } from './backend'
+import { hasCore } from './backend'
 import { driver } from './driver'
 
 export const logs = shallowRef<LogWithSeq[]>([])
@@ -16,14 +16,13 @@ export const logLevel = useStorage<string>('config/log-level', LOG_LEVEL.Info)
 export const supportedLogLevels = computed(() => {
   const levels = [LOG_LEVEL.Debug, LOG_LEVEL.Info, LOG_LEVEL.Warning, LOG_LEVEL.Error]
 
-  if (can('traceLogLevel')) levels.unshift(LOG_LEVEL.Trace)
-  if (can('silentLogLevel')) levels.push(LOG_LEVEL.Silent)
+  if (hasCore.value) levels.push(LOG_LEVEL.Silent)
 
   return levels
 })
 
 watch(supportedLogLevels, (levels) => {
-  if (!activeBackend.value || core.value === Core.Unknown) return
+  if (!activeBackend.value || !hasCore.value) return
   if (levels.includes(logLevel.value as LOG_LEVEL)) return
 
   logLevel.value = LOG_LEVEL.Info
@@ -67,7 +66,7 @@ export const initLogs = () => {
     { deep: true },
   )
 
-  const subscription = driver().logs.subscribe(logLevel.value, (batch: Log[]) => {
+  const subscription = driver.logs.subscribe(logLevel.value, (batch: Log[]) => {
     for (const data of batch) {
       if (isPaused.value) {
         seq++

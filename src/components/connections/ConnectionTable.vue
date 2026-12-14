@@ -216,7 +216,6 @@
 </template>
 
 <script setup lang="ts">
-import { can } from '@/assembly/backend'
 import {
   blockConnectionById,
   disconnectById,
@@ -338,7 +337,7 @@ const columnDefinitions: ColumnDef<Connection>[] = [
     enableSorting: false,
     id: CONNECTIONS_TABLE_ACCESSOR_KEY.Close,
     cell: ({ row }) => {
-      if (isClosedConnection(row.original) || !can('connectionsClose')) {
+      if (isClosedConnection(row.original)) {
         return null
       }
 

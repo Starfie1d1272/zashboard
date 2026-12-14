@@ -1,4 +1,4 @@
-import { can } from '@/assembly/backend'
+import { hasCore } from '@/assembly/backend'
 import { useStorage } from '@/composables/use-storage'
 import { NOT_CONNECTED, PROXY_TYPE, TEST_URL } from '@/constant'
 import { groupTestUrls, independentLatencyTest, speedtestUrl } from '@/store/settings'
@@ -82,7 +82,7 @@ const getLatencyMap = (testUrl: string) => {
 }
 
 const getTestUrlBucket = (groupName?: string) => {
-  if (groupName && independentLatencyTest.value && can('independentLatency')) {
+  if (groupName && independentLatencyTest.value && hasCore.value) {
     return getTestUrl(groupName)
   }
 
@@ -97,7 +97,7 @@ export const getLatencyByName = (proxyName: string, groupName?: string) => {
 }
 
 export const getHistoryByName = (proxyName: string, groupName?: string) => {
-  if (groupName && independentLatencyTest.value && can('independentLatency')) {
+  if (groupName && independentLatencyTest.value && hasCore.value) {
     const proxyNode = proxyMap.value[proxyName]
     const url = getTestUrl(groupName)
 

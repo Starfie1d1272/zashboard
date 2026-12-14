@@ -5,7 +5,6 @@ import type {
   Backend,
   Config,
   DNSQuery,
-  HonkStats,
   NodeRank,
   Proxy,
   ProxyProvider,
@@ -279,8 +278,6 @@ export const flushSmartGroupWeightsAPI = () => {
 export const blockConnectionByIdAPI = (id: string) => {
   return axios.delete(`/connections/smart/${id}`)
 }
-
-export const fetchHonkStatsAPI = () => axios.get<HonkStats>('/stats')
 
 export const toggleRuleDisabledRefindAPI = (uuid: string) => {
   return axios.put(`/rules/${encodeURIComponent(uuid)}`)
