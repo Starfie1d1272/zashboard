@@ -1,8 +1,19 @@
 # Zashboard
 
+<p align="center">
+  <a href="https://github.com/Starfie1d1272/zashboard/releases"><img src="https://img.shields.io/github/package-json/v/Starfie1d1272/zashboard?style=flat-square&label=version&color=454a51" alt="版本"></a>
+  <a href="https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml"><img src="https://img.shields.io/github/actions/workflow/status/Starfie1d1272/zashboard/deploy.yml?style=flat-square&label=build&color=454a51" alt="构建状态"></a>
+  <img src="https://img.shields.io/badge/Mihomo-Stable%20%7C%20Smart-6e6e73?style=flat-square" alt="支持 Mihomo Stable 与 Smart">
+  <img src="https://img.shields.io/badge/%E9%83%A8%E7%BD%B2-%E7%BA%AF%E9%9D%99%E6%80%81-6e6e73?style=flat-square" alt="纯静态部署">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-86868b?style=flat-square" alt="MIT 许可证"></a>
+  <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/%E6%90%AD%E9%85%8D-Mihomo%20Native-86868b?style=flat-square" alt="搭配 Mihomo Native 使用"></a>
+</p>
+
 [English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [开发指南](docs/development.md)
 
 Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
+
+搭配 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) 可以把内核和本面板部署为系统原生服务，开机自启且无需常驻客户端。
 
 <p align="center">
   <img src="readme/overview-zh.webp" width="100%" alt="独立概览页中的实时流量与 3D 地球">

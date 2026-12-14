@@ -1,8 +1,19 @@
 # Zashboard
 
+<p align="center">
+  <a href="https://github.com/Starfie1d1272/zashboard/releases"><img src="https://img.shields.io/github/package-json/v/Starfie1d1272/zashboard?style=flat-square&label=version&color=454a51" alt="Version"></a>
+  <a href="https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml"><img src="https://img.shields.io/github/actions/workflow/status/Starfie1d1272/zashboard/deploy.yml?style=flat-square&label=build&color=454a51" alt="Build status"></a>
+  <img src="https://img.shields.io/badge/Mihomo-Stable%20%7C%20Smart-6e6e73?style=flat-square" alt="Supports Mihomo Stable and Smart">
+  <img src="https://img.shields.io/badge/serving-static-6e6e73?style=flat-square" alt="Served as static files">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-86868b?style=flat-square" alt="MIT license"></a>
+  <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/pairs%20with-Mihomo%20Native-86868b?style=flat-square" alt="Pairs with Mihomo Native"></a>
+</p>
+
 [简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
 
 Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
+
+Pair it with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) to run the core and this dashboard as native system services that start at boot and need no desktop client.
 
 <p align="center">
   <img src="readme/overview-en.webp" width="100%" alt="Traffic charts and the 3D globe on the Overview page">
