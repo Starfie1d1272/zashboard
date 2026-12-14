@@ -28,6 +28,6 @@ pnpm dev
 
 ## 发布
 
-[工作流](../.github/workflows/deploy.yml) 在 PR 和推送到 `main` 时执行类型检查，构建完整字体版和无字体版，上传名为 `dashboard` 的构建产物。
+[工作流](../.github/workflows/deploy.yml) 在 PR 和推送到 `main` 时执行类型检查，构建完整字体版和无字体版，上传名为 `dashboard` 的构建产物。也可以在 Actions 中选择 Run workflow 手动构建，手动运行不会发布版本。
 
 正式发布时，先更新 `package.json` 的版本和 [CHANGELOG](../CHANGELOG.md)，再为对应提交推送 `vX.Y.Z` 标签。工作流核对标签与包版本后，在 GitHub Releases 发布两个 ZIP。发布使用仓库的 `GITHUB_TOKEN`，无需个人令牌。
