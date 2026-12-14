@@ -121,6 +121,9 @@ const fetchIsCoreUpdateAvailable = async () => {
 }
 
 export const checkUIUpdate = async () => {
+  const backend = activeBackend.value
+  if (!backend) return
+
   const release = await fetchWithLocalCache<{ tag_name: string }>(
     'https://api.github.com/repos/Starfie1d1272/zashboard/releases/latest',
     zashboardVersion.value,
@@ -132,7 +135,7 @@ export const checkUIUpdate = async () => {
   isUIUpdateAvailable.value =
     latest.localeCompare(zashboardVersion.value, 'en', { numeric: true }) > 0
 
-  if (isUIUpdateAvailable.value && autoUpgradeDashboard.value) {
+  if (isUIUpdateAvailable.value && autoUpgradeDashboard.value && activeBackend.value === backend) {
     upgradeUI().catch(() => {})
   }
 }
