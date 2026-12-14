@@ -1,12 +1,12 @@
 # Zashboard
 
 <p align="center">
-  <a href="https://github.com/Starfie1d1272/zashboard/releases"><img src="https://img.shields.io/github/package-json/v/Starfie1d1272/zashboard?style=flat-square&label=version&color=454a51" alt="Version"></a>
-  <a href="https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml"><img src="https://img.shields.io/github/actions/workflow/status/Starfie1d1272/zashboard/deploy.yml?style=flat-square&label=build&color=454a51" alt="Build status"></a>
-  <img src="https://img.shields.io/badge/Mihomo-Stable%20%7C%20Smart-6e6e73?style=flat-square" alt="Supports Mihomo Stable and Smart">
-  <img src="https://img.shields.io/badge/serving-static-6e6e73?style=flat-square" alt="Served as static files">
-  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-86868b?style=flat-square" alt="MIT license"></a>
-  <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/pairs%20with-Mihomo%20Native-86868b?style=flat-square" alt="Pairs with Mihomo Native"></a>
+  <a href="https://github.com/Starfie1d1272/zashboard/releases"><img src="https://img.shields.io/github/package-json/v/Starfie1d1272/zashboard?style=flat-square&label=version&color=007ec6" alt="Version"></a>
+  <a href="https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml"><img src="https://img.shields.io/github/actions/workflow/status/Starfie1d1272/zashboard/deploy.yml?style=flat-square&label=build" alt="Build status"></a>
+  <img src="https://img.shields.io/badge/Mihomo-Stable%20%7C%20Smart-7c3aed?style=flat-square" alt="Supports Mihomo Stable and Smart">
+  <img src="https://img.shields.io/badge/serving-static-0d9488?style=flat-square" alt="Served as static files">
+  <a href="LICENSE"><img src="https://img.shields.io/badge/license-MIT-1a7f37?style=flat-square" alt="MIT license"></a>
+  <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/pairs%20with-Mihomo%20Native-ea580c?style=flat-square" alt="Pairs with Mihomo Native"></a>
 </p>
 
 [简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
