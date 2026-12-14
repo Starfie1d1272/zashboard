@@ -1,6 +1,38 @@
 # Changelog
 
-# Changelog
+## [3.31.0](https://github.com/Starfie1d1272/zashboard/compare/v3.30.0...v3.31.0) (2026-12-14)
+
+First release of the independently maintained fork. Documentation, release tooling and screenshots were reworked, and the dashboard now targets Mihomo and Mihomo Smart only.
+
+### Features
+
+* separate the overview into its own page and check for dashboard updates by default ([0558058](https://github.com/Starfie1d1272/zashboard/commit/0558058fe2c277eba027d2938bb8c55858154d50))
+* require ctrl/cmd + wheel to zoom the earth globe ([9e77e23](https://github.com/Starfie1d1272/zashboard/commit/9e77e239b76a717a75ae73cd608f139a83f4c9f8))
+* improve search history for logs and connections ([e900d80](https://github.com/Starfie1d1272/zashboard/commit/e900d8002b9d7db12150d2fc4fd1990e416e39c4))
+
+### Bug Fixes
+
+* keep a stale UI update request from upgrading a newly connected backend ([0558058](https://github.com/Starfie1d1272/zashboard/commit/0558058fe2c277eba027d2938bb8c55858154d50))
+* show the full day count for uptime longer than 30 days ([#822](https://github.com/Zephyruso/zashboard/issues/822)) ([84801bb](https://github.com/Starfie1d1272/zashboard/commit/84801bbac94cd802abcf010d441d79369bad0107))
+* bracket bare IPv6 backend hosts in URLs and labels ([#823](https://github.com/Zephyruso/zashboard/issues/823)) ([394bfb4](https://github.com/Starfie1d1272/zashboard/commit/394bfb4941c5f2f8df8ec1ef0151c4ba26609319))
+* smooth mobile proxy group panel animation ([#826](https://github.com/Zephyruso/zashboard/issues/826)) ([2365175](https://github.com/Starfie1d1272/zashboard/commit/2365175ab619a7c8c7833c77a095147d771d9b16))
+* preserve glass effect during panel animation ([#828](https://github.com/Zephyruso/zashboard/issues/828)) ([b51d070](https://github.com/Starfie1d1272/zashboard/commit/b51d07099e0b18c0c5126cac22ed4e5e01291a1e))
+
+### Performance
+
+* load secondary routes on demand ([7931e25](https://github.com/Starfie1d1272/zashboard/commit/7931e25f072227328775a2e83015e6e0651316aa))
+
+### Styles
+
+* distinguish switch on and off states with monochrome tracks ([eef1028](https://github.com/Starfie1d1272/zashboard/commit/eef1028540bbf7d0f42f071b233d5935a3bfa955))
+
+### Refactor
+
+* focus on the Mihomo and Smart backends and drop dae and Honk support ([17ddb8d](https://github.com/Starfie1d1272/zashboard/commit/17ddb8d0633ca03a8d35c8e223a6a0464a9f7b8b))
+
+### BREAKING CHANGES
+
+* dae is no longer supported. Use Mihomo Stable, Alpha or Smart.
 
 ## [3.30.0](https://github.com/Zephyruso/zashboard/compare/v3.29.1...v3.30.0) (2026-10-28)
 
