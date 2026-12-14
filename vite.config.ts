@@ -8,11 +8,7 @@ import { version } from './package.json'
 
 const getGitCommitId = (): string => {
   try {
-    const commitMessage = execSync('git log -1 --pretty=%B', { encoding: 'utf8' }).trim()
-
-    if (commitMessage.includes('chore(main): release')) {
-      return ''
-    }
+    if (process.env.GITHUB_REF === `refs/tags/v${version}`) return ''
 
     return execSync('git rev-parse --short HEAD', { encoding: 'utf8' }).trim()
   } catch (error) {
@@ -52,7 +48,7 @@ export default defineConfig({
       manifest: {
         name: 'zashboard',
         short_name: 'zashboard',
-        description: 'a dashboard using clash api',
+        description: 'A lightweight dashboard for Mihomo and Mihomo Smart',
         theme_color: '#000000',
         icons: [
           {
