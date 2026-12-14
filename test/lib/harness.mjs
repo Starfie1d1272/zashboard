@@ -38,54 +38,45 @@ export const startHarness = async ({
   const openProxiesPage = async ({ cpuThrottling = 1, viewport = {}, settings = {} } = {}) => {
     const page = await browser.newPage({ cpuThrottling, ...viewport })
 
-    await page.goto(app.url)
     /*
-     * 必须等页面真的落到应用的 origin 上再写 localStorage。
-     * 冷启动时 2 秒不一定够,写早了就写进 about:blank 的存储区,应用一个字节也读不到 ——
-     * 表现出来就是「明明 seed 过了却还是停在 /setup」。
+     * seed 必须在应用脚本读取 localStorage 之前落地。先加载首屏再写,会和 setup 页
+     * 的自动探测抢同一组键,偶发停在 /setup。
      */
-    const landed = await waitFor(async () => (await page.evaluate('location.origin')) === app.url, {
-      timeout: 30000,
+    await page.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `
+        localStorage.setItem('setup/api-list', ${JSON.stringify(
+          JSON.stringify([
+            {
+              uuid: 'perf',
+              type: 'clash',
+              protocol: 'http',
+              host: '127.0.0.1',
+              port: String(mock.port),
+              password: '',
+              secondaryPath: '',
+              label: 'perf',
+            },
+          ]),
+        )})
+        localStorage.setItem('setup/active-uuid', 'perf')
+        ${Object.entries(settings)
+          .map(
+            ([key, value]) =>
+              `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`,
+          )
+          .join('\n        ')}
+      `,
     })
 
-    if (landed === null) {
-      await page.close()
-      throw new Error(`应用没能加载(${app.url}),确认 dist/ 是最新构建`)
-    }
+    // 计时起点定在这里:冷启动不算用户的等待,「打开代理页到看见卡片」才是
+    const navigationStartedAt = Date.now()
 
-    await page.evaluate(`
-      localStorage.setItem('setup/api-list', ${JSON.stringify(
-        JSON.stringify([
-          {
-            uuid: 'perf',
-            type: 'clash',
-            protocol: 'http',
-            host: '127.0.0.1',
-            port: String(mock.port),
-            password: '',
-            secondaryPath: '',
-            label: 'perf',
-          },
-        ]),
-      )})
-      localStorage.setItem('setup/active-uuid', 'perf')
-      ${Object.entries(settings)
-        .map(
-          ([key, value]) =>
-            `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(value)})`,
-        )
-        .join('\n      ')}
-    `)
+    await page.goto(`${app.url}/#/proxies`)
+
     if ((await page.evaluate(`localStorage.getItem('setup/active-uuid')`)) !== 'perf') {
       await page.close()
       throw new Error('后端配置没写进 localStorage,seed 逻辑或存储键可能变了')
     }
-
-    // 计时起点定在这里:seed 与冷启动不算用户的等待,「刷新代理页到看见卡片」才是
-    const navigationStartedAt = Date.now()
-
-    await page.goto(`${app.url}/#/proxies`)
-    await page.reload()
 
     const proxiesPage = withProxiesHelpers(page)
 
