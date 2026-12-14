@@ -1,123 +1,36 @@
-# zashboard
+# Zashboard
+
+[English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [开发指南](docs/development.md)
+
+Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
 
 <p align="center">
-  <img src="./readme/pc.png" height="300">
-  <img src="./readme/mobile.png" height="300">
+  <img src="readme/pc.png" height="300" alt="桌面端代理组">
+  <img src="readme/mobile.png" height="300" alt="移动端面板">
 </p>
 
-## **Requirement**
+## 快速开始
 
-Browser support
+从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`，或按[开发指南](docs/development.md)从源码构建。若尚无正式版本，可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 最近一次成功构建中下载 `dashboard`，解压后取出 `dist.zip`。
 
-- Chrome 111 (released March 2023)
-- Firefox 128 (released July 2024)
-- Safari 16.4 (released March 2023)
-- Not supported on iOS 16.4 jailbroken version.
-
-## **Online**
-
-即将下线
-Going offline soon
-
-## **Download**
-
-You can download the zashboard files here:
-
-> [!WARNING]
-> Support for sing-box has been removed. [Learn more about this
-> decision](./docs/sing-box-deprecation.md).
-
-release:
-
-- [dist.zip (7.81 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist.zip) – Includes better font-loading experience.
-- [dist-no-fonts.zip (1.44 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-no-fonts.zip) – No fonts included, uses system fonts only.
-- [dist-cdn-fonts.zip (1.44 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-cdn-fonts.zip) – Fonts loaded from unpkg.com, If you have trouble connecting to unpkg.com, **you may experience slow page loading**.
-- [dist-firasans-only.zip (1.67 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-firasans-only.zip) – Only with FiraSans Font
-- [dist-misans-only.zip (3.54 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-misans-only.zip) – Only with MiSans Font
-- [dist-pingfang-only.zip (3.25 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-pingfang-only.zip) – Only with PingFang Font
-- [dist-sarasa-only.zip (3.67 MB)](https://github.com/Zephyruso/zashboard/releases/latest/download/dist-sarasa-only.zip) – Only with Sarasa Font
-
-dev:
-
-- [gh-pages.zip (7.81 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip)
-- [gh-pages-no-fonts.zip (1.44 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-no-fonts.zip)
-- [gh-pages-cdn-fonts.zip (1.44 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-cdn-fonts.zip)
-- [gh-pages-firasans-only.zip (1.67 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-firasans-only.zip)
-- [gh-pages-misans-only.zip (3.54 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-misans-only.zip)
-- [gh-pages-pingfang-only.zip (3.25 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-pingfang-only.zip)
-- [gh-pages-sarasa-only.zip (3.67 MB)](https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages-sarasa-only.zip)
-
-## **Docker Setup**
-
-To run zashboard via Docker, use the following command:
-
-```
-docker run -d -p 80:80 ghcr.io/zephyruso/zashboard:latest
-```
-
-## Tips
-
-1. The connection table can be dragged with the left mouse button, and right-clicking can copy cell content.
-2. Right-clicking on a node / node group card will perform a speedtest for the node / node group.
-3. The proxy group sorting is based on the node order in the GLOBAL group, which follows the configuration file order. If you need custom ordering, you can specify the order by overriding the GLOBAL group.
-4. The dashboard supports PWA (Progressive Web App), which can provide a native app-like experience on mobile devices through "Add to Home Screen".
-5. The dashboard's upgrade button and auto-upgrade functionality require proper configuration of the core's UI download path ([mihomo](https://wiki.metacubex.one/config/general/#_9)), otherwise clicking update may result in updating to the core's default panel.
-
-## 提示
-
-1. 连接表格可被鼠标左键拖动，右键可复制单元格内容。
-2. 右键点击节点/节点组卡片可对节点/节点组进行测速。
-3. 面板的节点组排序是根据GLOBAL组中的节点顺序排序的，即按配置文件的顺序，如果你需要自定义顺序，可通过覆盖GLOBAL组指定顺序
-4. 面板支持PWA（Progressive Web App），可以在移动设备上通过"添加到主屏幕"获得类原生app的体验
-5. 面板的更新按钮和自动更新功能需要正确的配置核心的ui下载路径 ([mihomo](https://wiki.metacubex.one/config/general/#_9)), 否则可能会在点击更新后更新为核心默认面板
-
-## URL params format
-
-#### basic example
-
-http://host:port/#/setup?hostname=ipordomain&port=9090&secret=123456
-
-1. **`protocol`**
-   - Determines the protocol, `http` or `https`.
-   - Default: current page protocol
-   - The legacy `http` / `https` flag params (e.g. `?http=1`) are still supported for backward compatibility, but `protocol` takes precedence when both are present.
-
-2. **`hostname`**
-   - The Clash API's IP or domain.
-
-3. **`port`**
-   - The Clash API port.
-
-4. **`secondaryPath`**
-   - Optional path appended to the base URL.
-   - Default: An empty string.
-
-5. **`secret`**
-   - Password for authentication.
-
-6. **`disableUpgradeCore`**
-   - Set '1' to hide upgrade core button
-
-7. **`disableTunMode`**
-   - Set '1' to hide tun switch
-
-#### Automatic backend connection
-
-When no backends have been saved and `hostname` is not specified in the URL query, zashboard tries to connect to the Clash API at the page's origin (the same protocol, hostname, and port). This applies to pages served over HTTP or HTTPS. The `protocol` and `port` URL parameters do not change this address. URL parameters such as `secret`, `label`, `type`, `disableUpgradeCore`, and `disableTunMode` also apply to the detected backend.
-
-For example, with this mihomo configuration on remote server `192.168.1.1`:
+将 `dist/` 中的文件放入 Mihomo 配置目录下的 `ui/`，确认路径为 `ui/index.html`。在已有配置中设置以下两项，保留原有的控制器地址和密钥。
 
 ```yaml
+external-controller: 127.0.0.1:9090
 external-ui: ui
-external-ui-url: https://github.com/Zephyruso/zashboard/archive/refs/heads/gh-pages.zip
-external-controller: 0.0.0.0:9090
-secret: ''
 ```
 
-Opening `http://192.168.1.1:9090/ui` automatically connects to `http://192.168.1.1:9090` and saves the backend if the API probe succeeds. If mihomo requires authentication, pass its secret using `http://192.168.1.1:9090/ui?secret=your-secret`.
+重载配置后打开 [本地面板](http://127.0.0.1:9090/ui/)。首次访问会尝试连接同源内核，启用认证时按提示输入密钥。
 
-`http://127.0.0.1:9090` with an empty secret is probed at the same time as a fallback, and the same-origin backend takes priority. If a candidate rejects the secret, the form keeps that address so you only need to enter the secret. If no candidate responds, the form shows `http://127.0.0.1:9090` for manual configuration. Editing or submitting the form during detection cancels automatic connection.
+## 使用技巧
 
-Saved backends and explicit URL backend parameters retain their existing behavior. Automatic same-origin detection does not override them.
+- **代理**　右键点击节点或代理组测速。代理组按 `GLOBAL` 中的顺序排列，Smart 组支持按权重排序。
+- **连接**　拖动表格查看各列，右键复制单元格内容。可按来源、目标或规则筛选连接。
+- **概览**　查看实时流量、连接拓扑与 3D 地球，按需调整卡片顺序和可见性。
+- **外观**　切换主题、字体和布局。支持 PWA，可在支持的浏览器中添加到主屏幕。
 
-### I code just for fun, not for money. If you really want to donate, please consider donating to [UNICEF](https://www.unicef.org/) to help hungry children.
+## 项目来源
+
+这是 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) 的独立维护分支，沿用原项目的名称与设计，专注于 Mihomo 和 Smart。感谢 Zephyruso 和所有贡献者。
+
+[MIT 许可证](LICENSE) · [更新记录](CHANGELOG.md)

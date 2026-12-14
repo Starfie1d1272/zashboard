@@ -5,18 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        感谢您报告bug！在提交之前，请搜索[现有issues](https://github.com/Zephyruso/zashboard/issues)看看您的问题是否已经被报告过。
-
-        **如有可能，请尽量附上 bug 的录屏或截图**，这是我们理解并修复问题最快的方式。
-
-        另外请注意：“XX 版本是好的，这个版本坏了”这种描述并没有你相信的那么有用。缺少具体的复现步骤、截图或录屏，仅凭这句话我们无法复现，也无从排查。
+        请提供 Mihomo 或 Smart 的版本、复现步骤和实际现象。附上截图或日志前，请遮盖密钥。
 
   - type: input
     id: zashboard-version
     attributes:
-      label: zashboard版本
-      description: 您使用的zashboard版本（例如：1.81.0 或 gh-pages commit hash）
-      placeholder: '例如：1.81.0'
+      label: Zashboard 版本
+      description: 您使用的Zashboard 版本（例如：3.30.0 或 commit hash）
+      placeholder: '例如：3.30.0'
     validations:
       required: true
 

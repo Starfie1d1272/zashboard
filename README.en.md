@@ -1,0 +1,50 @@
+# Zashboard
+
+[简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
+
+Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
+
+<p align="center">
+  <img src="readme/pc.png" height="300" alt="Desktop dashboard">
+  <img src="readme/mobile.png" height="300" alt="Mobile dashboard">
+</p>
+
+## Quick start
+
+Download `dist.zip` from [Releases](https://github.com/Starfie1d1272/zashboard/releases). For a development build, download the `dashboard` artifact from a successful [workflow run](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) and extract the inner archive. Choose `dist-no-fonts.zip` to use locally installed fonts.
+
+Copy the contents of `dist/` into `ui/` under your Mihomo configuration directory. Check that `ui/index.html` exists. Keep your existing controller address and secret if already configured.
+
+```yaml
+external-controller: 127.0.0.1:9090
+external-ui: ui
+```
+
+Reload the configuration and open [the dashboard](http://127.0.0.1:9090/ui/). On first launch, Zashboard tries the current origin and falls back to the local controller. Enter the secret if prompted.
+
+Once a release is available, set `external-ui-url` to `https://github.com/Starfie1d1272/zashboard/releases/latest/download/dist.zip` to use the dashboard update button. Changing the URL alone leaves existing files in place.
+
+## Using the dashboard
+
+- Right-click a proxy or group to test latency. Group order follows `GLOBAL`. Smart groups can sort by weight.
+- Drag the connections table to scroll, or right-click a cell to copy it.
+- Arrange the overview cards, including the 3D globe and traffic charts. Customize the theme, fonts and layout, or install the PWA on your home screen.
+
+To select a controller explicitly, open `/#/setup?protocol=http&hostname=127.0.0.1&port=9090`. Optional parameters include `secondaryPath`, `label`, `secret`, `disableUpgradeCore=1` and `disableTunMode=1`. Enter secrets in the form to keep them out of browser history.
+
+## Build from source
+
+Use Node.js 24 and the pnpm version pinned in `package.json`.
+
+```sh
+pnpm install --frozen-lockfile
+pnpm dev
+```
+
+Run `pnpm build` for the full dashboard or `pnpm build:no-fonts` for the smaller package. Both write to `dist/`.
+
+## Credits
+
+This independently maintained fork of [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) keeps the original name and design. Thanks to Zephyruso and all contributors.
+
+[MIT license](LICENSE) · [Changelog](CHANGELOG.md)

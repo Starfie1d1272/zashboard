@@ -5,18 +5,14 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for reporting a bug! Before submitting, please search [existing issues](https://github.com/Zephyruso/zashboard/issues) to see if your problem has already been reported.
-
-        **If at all possible, please include a screen recording or screenshot of the bug** — it is by far the fastest way for us to understand and fix the problem.
-
-        Also note: "it worked in version XX, it's broken in this one" is not as useful as you might believe. Without concrete steps, a screenshot or a recording, that alone gives us nothing to reproduce or debug with.
+        Include your Mihomo or Smart version, steps to reproduce, and what happened. Remove secrets from screenshots and logs.
 
   - type: input
     id: zashboard-version
     attributes:
       label: zashboard Version
-      description: The version of zashboard you are using (e.g., 1.81.0 or gh-pages commit hash)
-      placeholder: 'e.g., 1.81.0'
+      description: The version of zashboard you are using (e.g., 3.30.0 or commit hash)
+      placeholder: 'e.g., 3.30.0'
     validations:
       required: true
 
