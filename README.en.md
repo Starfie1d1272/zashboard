@@ -5,9 +5,14 @@
 Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
 
 <p align="center">
-  <img src="readme/pc.png" height="300" alt="Desktop dashboard">
-  <img src="readme/mobile.png" height="300" alt="Mobile dashboard">
+  <img src="readme/overview-en.webp" width="100%" alt="Traffic charts and the 3D globe on the Overview page">
 </p>
+<p align="center">
+  <img src="readme/proxies-en.webp" width="77%" alt="Desktop proxy groups and node selection">
+  <img src="readme/mobile-en.webp" width="21.3%" alt="Mobile dashboard in dark mode">
+</p>
+
+<sub>Screenshots use sample data.</sub>
 
 ## Quick start
 
@@ -22,7 +27,9 @@ external-ui: ui
 
 Reload the configuration and open [the dashboard](http://127.0.0.1:9090/ui/). On first launch, Zashboard tries the current origin and falls back to the local controller. Enter the secret if prompted.
 
-Once a release is available, set `external-ui-url` to `https://github.com/Starfie1d1272/zashboard/releases/latest/download/dist.zip` to use the dashboard update button. Changing the URL alone leaves existing files in place.
+Overview has its own tab by default. Zashboard updates automatically and checks for core updates without installing them. Saved preferences take precedence.
+
+If your controller still points to another dashboard, turn off automatic UI updates until you switch the download URL. Once a release is available, set `external-ui-url` to `https://github.com/Starfie1d1272/zashboard/releases/latest/download/dist.zip` to use the dashboard update button. Changing the URL alone leaves existing files in place.
 
 ## Using the dashboard
 

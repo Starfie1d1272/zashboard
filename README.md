@@ -5,9 +5,14 @@
 Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
 
 <p align="center">
-  <img src="readme/pc.png" height="300" alt="桌面端代理组">
-  <img src="readme/mobile.png" height="300" alt="移动端面板">
+  <img src="readme/overview-zh.webp" width="100%" alt="独立概览页中的实时流量与 3D 地球">
 </p>
+<p align="center">
+  <img src="readme/proxies-zh.webp" width="77%" alt="桌面端代理组与节点选择">
+  <img src="readme/mobile-zh.webp" width="21.3%" alt="移动端深色模式">
+</p>
+
+<sub>截图使用演示数据。</sub>
 
 ## 快速开始
 
@@ -21,6 +26,8 @@ external-ui: ui
 ```
 
 重载配置后打开 [本地面板](http://127.0.0.1:9090/ui/)。首次访问会尝试连接同源内核，启用认证时按提示输入密钥。
+
+默认启用独立概览页和面板自动升级。内核只检查更新，保留手动升级。迁移前请核对 [面板下载地址](docs/deployment.md#配置面板下载地址)。
 
 ## 使用技巧
 
