@@ -539,6 +539,16 @@ const en = {
   folder_preview: 'Auto-matched groups',
   folder_no_matches: 'No matched groups',
   folder_delete_confirm: 'Delete folder "{name}"?',
+  earthHostLocalLookup: 'Local lookup',
+  earthHostCityConsent:
+    'Download the fixed DB-IP city database (60.2 MB; 127 MB stored). The download server sees your network exit IP. Lookup IPs and browsing targets remain on this device. Download only when you choose this action.',
+  earthHostCityLater: 'Later, show space',
+  earthHostCityScope:
+    'Approximate destination locations only; no local-device positioning or extra hostname DNS queries.',
+  'earthDatabaseError_host-timeout':
+    'City download timed out. Retry when the network is available.',
+  'earthDatabaseError_host-offline':
+    'City locations are unavailable in this offline panel. Continue using connections and proxy groups.',
 }
 
 export type LANG_MESSAGE = typeof en

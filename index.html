@@ -2,6 +2,14 @@
 <html lang="">
   <head>
     <meta charset="UTF-8" />
+    <meta
+      http-equiv="Content-Security-Policy"
+      content="default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src http://127.0.0.1:9090 ws://127.0.0.1:9090; worker-src 'none'; frame-src 'none'; object-src 'none'; base-uri 'none'; form-action 'none'"
+    />
+    <meta
+      name="referrer"
+      content="no-referrer"
+    />
     <title>zashboard</title>
     <meta
       name="viewport"
@@ -34,20 +42,6 @@
   </head>
   <body class="h-dvh w-screen">
     <div id="app"></div>
-    <script>
-      ;(function () {
-        const media = window.matchMedia('(prefers-color-scheme: dark)')
-        const favicon = document.getElementById('favicon')
-        const setFavicon = (isDark) => {
-          favicon.href = isDark ? './favicon-dark.svg' : './favicon.svg'
-        }
-
-        media.addEventListener('change', () => {
-          setFavicon(media.matches)
-        })
-        setFavicon(media.matches)
-      })()
-    </script>
     <script
       type="module"
       src="/src/main.ts"

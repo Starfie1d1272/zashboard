@@ -91,33 +91,9 @@
       />
 
       <div class="pointer-events-none absolute top-2 right-2 left-2 flex flex-wrap gap-1.5 text-xs">
-        <SelectInput
-          v-model="earthIPInfoAPI"
-          class="select select-sm bg-base-100/75 pointer-events-auto h-8 min-h-8 w-auto rounded-lg border-0 shadow backdrop-blur-md"
-          :aria-label="t('earthOriginAPI')"
-          :options="apiOptions"
-        />
-
-        <div
-          class="bg-base-100/75 pointer-events-auto flex h-8 items-center gap-1.5 rounded-lg px-2 shadow backdrop-blur-md"
-        >
-          <span class="text-base-content/60">{{ t('earthLocalIP') }}</span>
-          <span class="font-mono">{{ displayedOriginIP }}</span>
-          <button
-            class="btn btn-ghost btn-circle btn-xs"
-            :aria-label="t('earthToggleIP')"
-            @click="showOriginIP = !showOriginIP"
-          >
-            <EyeIcon
-              v-if="showOriginIP"
-              class="h-3.5 w-3.5"
-            />
-            <EyeSlashIcon
-              v-else
-              class="h-3.5 w-3.5"
-            />
-          </button>
-        </div>
+        <span class="bg-base-100/75 pointer-events-auto rounded-lg px-2 py-1.5">
+          {{ t('earthHostLocalLookup') }}
+        </span>
 
         <button
           v-if="showRetry"
@@ -198,15 +174,15 @@
       </div>
 
       <div
-        v-else-if="databaseStatus === 'idle'"
+        v-else-if="databaseStatus === 'idle' && !cityPromptHidden"
         class="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
       >
         <div
-          class="bg-base-100/90 pointer-events-auto max-w-md rounded-xl p-4 text-sm shadow-xl backdrop-blur-md"
+          class="bg-base-100/90 pointer-events-auto max-h-full w-full max-w-md min-w-0 overflow-y-auto rounded-xl p-4 text-sm shadow-xl backdrop-blur-md"
         >
           <div class="font-semibold">{{ t('earthDatabaseConsentTitle') }}</div>
           <p class="text-base-content/70 mt-1.5 leading-5">
-            {{ t('earthDatabaseConsent', { download: '61.7 MB', stored: '130.2 MB' }) }}
+            {{ t('earthHostCityConsent') }}
           </p>
           <p
             v-if="recoveredCorruptCache"
@@ -214,7 +190,13 @@
           >
             {{ t('earthDatabaseCacheRecovered') }}
           </p>
-          <div class="mt-3 flex items-center gap-2">
+          <div class="mt-3 flex flex-wrap items-center gap-2">
+            <button
+              class="btn btn-sm"
+              @click="cityPromptHidden = true"
+            >
+              {{ t('earthHostCityLater') }}
+            </button>
             <button
               class="btn btn-primary btn-sm"
               @click="downloadDatabase"
@@ -267,20 +249,12 @@
         >
           <div class="text-error">{{ databaseErrorMessage }}</div>
           <button
+            v-if="databaseError !== 'host-offline'"
             class="btn btn-sm mt-3"
             @click="retry"
           >
             {{ t('retry') }}
           </button>
-        </div>
-      </div>
-
-      <div
-        v-else-if="databaseStatus === 'ready' && originStatus === 'error'"
-        class="pointer-events-none absolute inset-0 flex items-center justify-center p-4"
-      >
-        <div class="bg-base-100/85 rounded-xl px-4 py-3 text-sm shadow-xl backdrop-blur-md">
-          {{ t('earthOriginError') }}
         </div>
       </div>
 
@@ -300,6 +274,17 @@
       >
         {{ t('earthWheelZoomHint', { key: IS_APPLE_DEVICE ? '⌘' : 'Ctrl' }) }}
       </div>
+    </div>
+
+    <div class="text-base-content/65 mt-2 flex flex-wrap items-center gap-2 text-xs">
+      <span>{{ t('earthHostCityScope') }}</span>
+      <button
+        v-if="databaseStatus === 'idle' && cityPromptHidden"
+        class="btn btn-xs"
+        @click="cityPromptHidden = false"
+      >
+        {{ t('earthDatabaseDownload') }}
+      </button>
     </div>
 
     <Teleport to="body">
@@ -342,60 +327,54 @@
 </template>
 
 <script setup lang="ts">
+import {
+  cancelHostCity,
+  downloadHostCity,
+  fetchHostCityStatus,
+  lookupHostCity,
+  type HostCityStatus,
+} from '@/assembly/host-city'
 import { activeConnections } from '@/assembly/connections'
 import SegmentedControl from '@/components/common/SegmentedControl.vue'
 import SelectInput from '@/components/common/SelectInput.vue'
-import { queryDNS } from '@/assembly/config'
-import { getPublicIPInfo, type IPInfo } from '@/api/geoip'
-import { getCachedPublicIPInfo } from '@/helper/overview'
-import { IP_INFO_API, IS_APPLE_DEVICE } from '@/constant'
+import { IS_APPLE_DEVICE } from '@/constant'
 import { themeColorScheme } from '@/helper/theme'
 import { prettyBytesHelper } from '@/helper/utils'
-import { earthIPInfoAPI, earthProjection, earthVisualMode, language, theme } from '@/store/settings'
+import { earthProjection, earthVisualMode, language, theme } from '@/store/settings'
 import {
   ArrowPathIcon,
   ArrowsPointingInIcon,
   ArrowsPointingOutIcon,
-  EyeIcon,
-  EyeSlashIcon,
   MapPinIcon,
   PauseIcon,
   PlayIcon,
 } from '@heroicons/vue/24/outline'
 import { useMediaQuery } from '@vueuse/core'
-import * as ipaddr from 'ipaddr.js'
-import pLimit from 'p-limit'
 import type { CSSProperties } from 'vue'
 import { computed, nextTick, onBeforeUnmount, onMounted, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import type { EarthRenderer } from './earth/earth-renderer'
 import { ENDPOINT_PALETTE } from './earth/palette'
 import { buildEarthRoutes } from './earth/routes'
-import {
-  DBIP_COMPRESSED_BYTES,
-  type EarthEndpointInfo,
-  type EarthLocation,
-  type EarthLocationHint,
-  type GeoDatabaseError,
-  type GeoDatabaseStatus,
-  type GeoWorkerRequest,
-  type GeoWorkerResponse,
+import type {
+  EarthEndpointInfo,
+  EarthLocation,
+  GeoDatabaseError,
+  GeoDatabaseStatus,
 } from './earth/types'
-import type { EarthRenderer } from './earth/earth-renderer'
 
 const { t } = useI18n()
-const apiOptions = Object.values(IP_INFO_API).map((value) => ({ value, label: value }))
 const canvasRef = ref<HTMLElement>()
 const renderer = shallowRef<EarthRenderer>()
 const rendererError = ref('')
 const databaseStatus = ref<GeoDatabaseStatus>('checking')
 const databaseError = ref<GeoDatabaseError>()
 const recoveredCorruptCache = ref(false)
+const cityPromptHidden = ref(false)
+const hostCity = ref<HostCityStatus>()
+let cityPollTimer: ReturnType<typeof setTimeout> | null = null
 const downloadedBytes = ref(0)
-const downloadTotalBytes = ref(DBIP_COMPRESSED_BYTES)
-const originIP = ref('')
-const originAPIInfo = ref<IPInfo | null>(null)
-const originStatus = ref<'loading' | 'ready' | 'error'>('loading')
-const showOriginIP = ref(false)
+const downloadTotalBytes = ref(0)
 const showCityLabels = ref(true)
 const rotationPaused = ref(false)
 const expanded = ref(false)
@@ -406,17 +385,10 @@ const hoveredEndpoint = ref<EarthEndpointInfo | null>(null)
 const tooltipPosition = ref({ x: 0, y: 0 })
 const reducedMotion = useMediaQuery('(prefers-reduced-motion: reduce)')
 const locationCache = new Map<string, EarthLocation | null>()
-const dnsCache = new Map<string, { ip: string | null; expiresAt: number }>()
-const dnsRequests = new Map<string, Promise<string | null>>()
-const dnsLookupLimit = pLimit(6)
-const lookupRequests = new Map<number, (locations: Record<string, EarthLocation | null>) => void>()
-let lookupID = 0
-let worker: Worker | null = null
 let refreshTimer: ReturnType<typeof setTimeout> | null = null
 let refreshRunning = false
 let refreshQueued = false
 let disposed = false
-let originRequestID = 0
 let zoomHintTimer: ReturnType<typeof setTimeout> | null = null
 
 const INIT_DELAY = 400
@@ -425,38 +397,8 @@ let initTimer: ReturnType<typeof setTimeout> | null = null
 let initIdleTimer: ReturnType<typeof setTimeout> | null = null
 let initIdleHandle: number | null = null
 
-const isValidIP = (value: string) => Boolean(value && ipaddr.isValid(value))
-
-const normalizeIP = (value: string) => {
-  try {
-    return ipaddr.parse(value).toNormalizedString()
-  } catch {
-    return null
-  }
-}
-
-const maskIP = (value: string) => {
-  if (!isValidIP(value)) return '—'
-
-  const address = ipaddr.parse(value)
-
-  if (address.kind() === 'ipv4') {
-    const octets = address.toByteArray()
-    return `${octets[0]}.${octets[1]}.*.*`
-  }
-
-  const parts = address.toNormalizedString().split(':')
-  return `${parts[0]}:${parts[1]}:****:****`
-}
-
 const isFlatMap = computed(() => earthProjection.value === '2d')
 const flatLook = computed(() => isFlatMap.value || earthVisualMode.value === 'flat')
-
-const displayedOriginIP = computed(() => {
-  if (originStatus.value === 'loading') return t('getting')
-  if (originStatus.value === 'error') return t('testFailed')
-  return showOriginIP.value ? originIP.value : maskIP(originIP.value)
-})
 
 const downloadProgress = computed(() =>
   Math.min(100, (downloadedBytes.value / Math.max(1, downloadTotalBytes.value)) * 100),
@@ -473,21 +415,16 @@ const databaseErrorMessage = computed(() =>
 )
 const showRetry = computed(
   () =>
-    databaseStatus.value === 'error' ||
-    originStatus.value === 'error' ||
-    (databaseStatus.value === 'ready' &&
-      routeCount.value === 0 &&
-      activeConnections.value.length > 0),
+    databaseError.value !== 'host-offline' &&
+    (databaseStatus.value === 'error' ||
+      (databaseStatus.value === 'ready' &&
+        routeCount.value === 0 &&
+        activeConnections.value.length > 0)),
 )
 const showNoData = computed(
-  () =>
-    databaseStatus.value === 'ready' &&
-    originStatus.value === 'ready' &&
-    !routesLoading.value &&
-    routeCount.value === 0,
+  () => databaseStatus.value === 'ready' && !routesLoading.value && routeCount.value === 0,
 )
 const legendItems = computed(() => [
-  { color: ENDPOINT_PALETTE.origin, label: t('earthRole_origin') },
   { color: ENDPOINT_PALETTE.destination, label: t('earthLegendProxied') },
   { color: ENDPOINT_PALETTE.direct, label: t('direct') },
 ])
@@ -495,61 +432,6 @@ const tooltipStyle = computed<CSSProperties>(() => ({
   left: `${Math.min(window.innerWidth - 190, tooltipPosition.value.x + 12)}px`,
   top: `${Math.min(window.innerHeight - 100, tooltipPosition.value.y + 12)}px`,
 }))
-
-const postWorker = (message: GeoWorkerRequest) => worker?.postMessage(message)
-
-const resolveHostname = (hostname: string) => {
-  const cached = dnsCache.get(hostname)
-
-  if (cached && cached.expiresAt > Date.now()) return Promise.resolve(cached.ip)
-
-  const pending = dnsRequests.get(hostname)
-
-  if (pending) return pending
-
-  const request = dnsLookupLimit(async () => {
-    for (const { type, answerType } of [
-      { type: 'A', answerType: 1 },
-      { type: 'AAAA', answerType: 28 },
-    ]) {
-      try {
-        const data = await queryDNS({ name: hostname, type })
-
-        for (const answer of data.Answer ?? []) {
-          const ip = answer.type === answerType ? normalizeIP(answer.data) : null
-
-          if (!ip) continue
-
-          dnsCache.set(hostname, {
-            ip,
-            expiresAt: Date.now() + Math.max(1, answer.TTL) * 1000,
-          })
-          return ip
-        }
-      } catch {}
-    }
-
-    dnsCache.set(hostname, { ip: null, expiresAt: Date.now() + 30_000 })
-    return null
-  }).finally(() => dnsRequests.delete(hostname))
-
-  dnsRequests.set(hostname, request)
-  return request
-}
-
-const resolveDestinationIPs = async (hostnames: string[]) => {
-  const entries = await Promise.all(
-    hostnames.map(async (hostname) => [hostname, await resolveHostname(hostname)] as const),
-  )
-
-  while (dnsCache.size > 4096) {
-    const oldest = dnsCache.keys().next().value
-    if (oldest === undefined) break
-    dnsCache.delete(oldest)
-  }
-
-  return Object.fromEntries(entries)
-}
 
 const lookupLocations = async (ips: string[], locale: string) => {
   const result: Record<string, EarthLocation | null> = {}
@@ -561,11 +443,7 @@ const lookupLocations = async (ips: string[], locale: string) => {
   }
 
   if (missing.length > 0) {
-    const id = ++lookupID
-    const locations = await new Promise<Record<string, EarthLocation | null>>((resolve) => {
-      lookupRequests.set(id, resolve)
-      postWorker({ type: 'lookup', id, ips: missing, locale })
-    })
+    const locations = await lookupHostCity(missing, locale)
 
     for (const [ip, location] of Object.entries(locations)) {
       locationCache.set(ip, location)
@@ -593,7 +471,7 @@ const refreshRoutes = async () => {
   do {
     refreshQueued = false
 
-    if (databaseStatus.value !== 'ready' || !isValidIP(originIP.value)) {
+    if (databaseStatus.value !== 'ready') {
       routeCount.value = 0
       renderer.value?.setRoutes([])
       continue
@@ -601,43 +479,24 @@ const refreshRoutes = async () => {
 
     routesLoading.value = true
     const snapshot = activeConnections.value
-    const routeOriginIP = originIP.value
-    const routeOriginRequestID = originRequestID
-    const preferredOrigin: EarthLocationHint | null =
-      earthIPInfoAPI.value !== IP_INFO_API.IPIP && originAPIInfo.value
-        ? {
-            latitude: originAPIInfo.value.latitude,
-            longitude: originAPIInfo.value.longitude,
-            city: originAPIInfo.value.city,
-            country: originAPIInfo.value.country,
-          }
-        : null
 
     try {
       const result = await buildEarthRoutes(
         snapshot,
-        routeOriginIP,
+        '',
         language.value,
         lookupLocations,
-        preferredOrigin,
-        resolveDestinationIPs,
+        null,
+        undefined,
       )
 
-      if (
-        !disposed &&
-        routeOriginRequestID === originRequestID &&
-        routeOriginIP === originIP.value
-      ) {
+      if (!disposed) {
         routeCount.value = result.routes.length
         if (result.origin) renderer.value?.setInitialLocation(result.origin)
         renderer.value?.setRoutes(result.routes)
       }
     } catch {
-      if (
-        !disposed &&
-        routeOriginRequestID === originRequestID &&
-        routeOriginIP === originIP.value
-      ) {
+      if (!disposed) {
         routeCount.value = 0
         renderer.value?.setRoutes([])
       }
@@ -657,75 +516,66 @@ const scheduleRouteRefresh = () => {
   }, 150)
 }
 
-const loadOrigin = async (force = false) => {
-  const requestID = ++originRequestID
-  const api = earthIPInfoAPI.value
-  const cached = force ? null : getCachedPublicIPInfo(api)
-
-  if (cached && isValidIP(cached.ip)) {
-    originIP.value = cached.ip
-    originAPIInfo.value = cached
-    originStatus.value = 'ready'
-    scheduleRouteRefresh()
-    return
-  }
-
-  originStatus.value = 'loading'
-  originIP.value = ''
-  originAPIInfo.value = null
-  routeCount.value = 0
-  renderer.value?.setRoutes([])
-
+const refreshHostCity = async () => {
+  if (disposed) return
+  if (cityPollTimer) clearTimeout(cityPollTimer)
   try {
-    const result = await getPublicIPInfo(api)
-
-    if (!isValidIP(result.ip)) throw new Error('Invalid origin IP')
-    if (requestID !== originRequestID || api !== earthIPInfoAPI.value) return
-
-    originIP.value = result.ip
-    originAPIInfo.value = result
-    originStatus.value = 'ready'
-    scheduleRouteRefresh()
+    const { data } = await fetchHostCityStatus()
+    if (disposed) return
+    hostCity.value = data
+    downloadedBytes.value = data.received
+    downloadTotalBytes.value = data.downloadBytes
+    databaseStatus.value = data.state === 'missing' ? 'idle' : data.state
+    if (data.state === 'error') {
+      databaseError.value =
+        data.reason === 'storage'
+          ? 'storage'
+          : data.reason === 'decompress'
+            ? 'decompress'
+            : data.reason === 'integrity' || data.reason === 'invalid'
+              ? 'invalid'
+              : data.reason === 'timeout'
+                ? 'host-timeout'
+                : 'network'
+    } else {
+      databaseError.value = undefined
+    }
+    if (data.state === 'ready') scheduleRouteRefresh()
+    if (data.state === 'downloading') cityPollTimer = setTimeout(() => void refreshHostCity(), 500)
   } catch {
-    if (requestID !== originRequestID || api !== earthIPInfoAPI.value) return
-    originStatus.value = 'error'
-    originIP.value = ''
-    originAPIInfo.value = null
+    if (!disposed) {
+      databaseStatus.value = 'error'
+      databaseError.value = 'host-offline'
+    }
   }
 }
 
-const downloadDatabase = () => {
+const downloadDatabase = async () => {
+  if (!hostCity.value || databaseStatus.value === 'downloading') return
+  cityPromptHidden.value = false
+  databaseStatus.value = 'downloading'
   databaseError.value = undefined
-  postWorker({ type: 'download' })
+  cityPollTimer = setTimeout(() => void refreshHostCity(), 500)
+  try {
+    await downloadHostCity(hostCity.value.release)
+  } catch {
+    /* status gives the bounded failure reason */
+  }
+  await refreshHostCity()
 }
-const cancelDatabaseDownload = () => postWorker({ type: 'cancel' })
+
+const cancelDatabaseDownload = async () => {
+  try {
+    await cancelHostCity()
+  } catch {
+    /* session loss is handled by the host */
+  }
+  await refreshHostCity()
+}
+
 const retry = () => {
-  if (databaseStatus.value === 'error') downloadDatabase()
-  if (originStatus.value === 'error') void loadOrigin(true)
-  if (databaseStatus.value === 'ready' && originStatus.value === 'ready') scheduleRouteRefresh()
-}
-
-const handleWorkerMessage = ({ data }: MessageEvent<GeoWorkerResponse>) => {
-  if (data.type === 'lookup') {
-    lookupRequests.get(data.id)?.(data.locations)
-    lookupRequests.delete(data.id)
-    return
-  }
-
-  databaseStatus.value = data.status
-  if (data.error) databaseError.value = data.error
-  if (data.recoveredCorruptCache) recoveredCorruptCache.value = true
-  if (data.received != null) downloadedBytes.value = data.received
-  if (data.total != null) downloadTotalBytes.value = data.total
-
-  if (data.status === 'ready') {
-    locationCache.clear()
-    scheduleRouteRefresh()
-  }
-  if (data.status !== 'ready' && data.status !== 'downloading') {
-    routeCount.value = 0
-    renderer.value?.setRoutes([])
-  }
+  if (databaseStatus.value === 'error') void downloadDatabase()
+  if (databaseStatus.value === 'ready') scheduleRouteRefresh()
 }
 
 const handleEndpointHover = (info: EarthEndpointInfo | null, x?: number, y?: number) => {
@@ -769,7 +619,6 @@ const handleKeydown = (event: KeyboardEvent) => {
 }
 
 watch(activeConnections, scheduleRouteRefresh)
-watch(earthIPInfoAPI, () => void loadOrigin())
 watch(language, () => {
   locationCache.clear()
   scheduleRouteRefresh()
@@ -789,10 +638,7 @@ watch(
 const initialize = async () => {
   if (disposed) return
 
-  worker = new Worker(new URL('./earth/geoip.worker.ts', import.meta.url), { type: 'module' })
-  worker.addEventListener('message', handleWorkerMessage)
-  postWorker({ type: 'init' })
-  void loadOrigin()
+  void refreshHostCity()
 
   await nextTick()
 
@@ -853,18 +699,14 @@ onBeforeUnmount(() => {
   disposed = true
   window.removeEventListener('keydown', handleKeydown)
   if (refreshTimer) clearTimeout(refreshTimer)
+  if (cityPollTimer) clearTimeout(cityPollTimer)
   if (zoomHintTimer) clearTimeout(zoomHintTimer)
   if (initTimer) clearTimeout(initTimer)
   if (initIdleTimer) clearTimeout(initIdleTimer)
   if (initIdleHandle !== null) cancelIdleCallback(initIdleHandle)
   renderer.value?.dispose()
   renderer.value = undefined
-  worker?.removeEventListener('message', handleWorkerMessage)
-  worker?.terminate()
-  worker = null
-  dnsCache.clear()
-  dnsRequests.clear()
-  lookupRequests.clear()
+  locationCache.clear()
 })
 </script>
 

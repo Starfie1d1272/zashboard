@@ -1,34 +1,17 @@
-import { useStorage } from '@/composables/use-storage'
+import { hostBackend } from '@/api/http'
 import type { Backend } from '@/types'
-import { isEqual, omit } from 'lodash'
-import { v4 as uuid } from 'uuid'
 import { computed, ref } from 'vue'
-import { sourceIPLabelList } from './settings'
 
-type LegacyBackend = Omit<Backend, 'type'> & { type?: string }
+export const backendList = ref<Backend[]>(hostBackend ? [hostBackend] : [])
+export const activeUuid = ref<string>(hostBackend?.uuid || '')
 
-// Keep entries from other backends intact for users sharing storage with older builds.
-const storedBackends = useStorage<LegacyBackend[]>('setup/api-list', [])
-export const backendList = computed(() =>
-  storedBackends.value
-    .filter((item) => !item.type || item.type === 'clash')
-    .map((item): Backend => {
-      if (item.type === 'clash' && !('singboxChannel' in item)) return item as Backend
-      return { ...omit(item, 'singboxChannel'), type: 'clash' }
-    }),
-)
-
-export const activeUuid = useStorage<string>('setup/active-uuid', '')
-
-if (activeUuid.value && !backendList.value.some((item) => item.uuid === activeUuid.value)) {
-  activeUuid.value = ''
-}
 export const activeBackend = computed(() =>
   backendList.value.find((backend) => backend.uuid === activeUuid.value),
 )
 
 export const setActiveBackend = (uuid: string) => {
-  activeUuid.value = uuid
+  void uuid
+  activeUuid.value = hostBackend?.uuid || ''
 }
 
 export type BackendManagerView =
@@ -37,7 +20,8 @@ export type BackendManagerView =
 export const backendManagerView = ref<BackendManagerView | null>(null)
 
 export const openBackendManager = (view: BackendManagerView = { mode: 'list' }) => {
-  backendManagerView.value = view
+  void view
+  // Native host owns the only backend; no credential editor or remote targets.
 }
 
 export const closeBackendManager = () => {
@@ -45,69 +29,20 @@ export const closeBackendManager = () => {
 }
 
 export const switchActiveBackend = (direction: 1 | -1) => {
-  if (backendList.value.length < 2) {
-    return null
-  }
-
-  const currentIndex = backendList.value.findIndex((backend) => backend.uuid === activeUuid.value)
-  const startIndex = currentIndex >= 0 ? currentIndex : 0
-  const nextIndex = (startIndex + direction + backendList.value.length) % backendList.value.length
-
-  const nextBackend = backendList.value[nextIndex]
-
-  if (!nextBackend) {
-    return null
-  }
-
-  setActiveBackend(nextBackend.uuid)
-  return nextBackend
+  void direction
+  return null
 }
 
-export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
-  const currentEnd = backendList.value.find((end) => {
-    return isEqual(omit(end, 'uuid'), backend)
-  })
-
-  if (currentEnd) {
-    setActiveBackend(currentEnd.uuid)
-    return currentEnd.uuid
-  }
-
-  const id = uuid()
-
-  storedBackends.value.push({
-    ...backend,
-    uuid: id,
-  })
-  setActiveBackend(id)
-  return id
+export const addBackend = (backend: Omit<Backend, 'uuid'>): string => {
+  void backend
+  throw new Error('Backend is managed by native host')
 }
 
 export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
-  const index = storedBackends.value.findIndex((end) => end.uuid === uuid)
-  if (index !== -1) {
-    storedBackends.value[index] = {
-      ...backend,
-      uuid,
-    }
-  }
+  void uuid
+  void backend
 }
 
 export const removeBackend = (uuid: string) => {
-  const wasActive = activeUuid.value === uuid
-
-  storedBackends.value = storedBackends.value.filter((end) => end.uuid !== uuid)
-
-  if (wasActive) {
-    setActiveBackend(backendList.value[0]?.uuid ?? '')
-  }
-
-  sourceIPLabelList.value.forEach((label) => {
-    if (label.scope && label.scope.includes(uuid)) {
-      label.scope = label.scope.filter((scope) => scope !== uuid)
-      if (!label.scope.length) {
-        delete label.scope
-      }
-    }
-  })
+  void uuid
 }

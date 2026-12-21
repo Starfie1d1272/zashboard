@@ -1,6 +1,6 @@
+import type { EarthLocation } from '@/components/overview/earth/types'
 import type { ProbeResult } from '@/helper/connectivity'
 import { getUrlFromBackend } from '@/helper/utils'
-import { activeBackend } from '@/store/setup'
 import type {
   Backend,
   Config,
@@ -13,9 +13,8 @@ import type {
 } from '@/types'
 import axios from 'axios'
 import { debounce } from 'lodash'
-import ReconnectingWebSocket from 'reconnectingwebsocket'
 import { shallowRef } from 'vue'
-import './http'
+import { createHostSocket, hostAuthorization } from './http'
 
 export const fetchClashVersion = () => axios.get<{ version: string }>('/version')
 
@@ -126,34 +125,24 @@ export const queryDNSAPI = (params: { name: string; type: string }) => {
 }
 
 export const createClashWebSocket = <T>(url: string, searchParams?: Record<string, string>) => {
-  const backend = activeBackend.value!
-  const resurl = new URL(`${getUrlFromBackend(backend).replace('http', 'ws')}/${url}`)
-
-  resurl.searchParams.append('token', backend.password || '')
-
-  if (searchParams) {
-    Object.entries(searchParams).forEach(([key, value]) => {
-      resurl.searchParams.append(key, value)
-    })
-  }
-
   const data = shallowRef<T>()
-  const websocket = new ReconnectingWebSocket(resurl.toString())
-
+  let closed = false
+  const messageHandler = (message: string) => {
+    if (closed) return
+    try {
+      data.value = JSON.parse(message)
+    } catch {
+      /* Ignore malformed messages without logging. */
+    }
+  }
+  const receive = debounce(messageHandler, url === 'logs' ? 0 : 100)
+  const socket = createHostSocket(url, searchParams, receive)
   const close = () => {
-    websocket.close()
+    closed = true
+    receive.cancel()
+    socket.close()
   }
-
-  const messageHandler = ({ data: message }: { data: string }) => {
-    data.value = JSON.parse(message)
-  }
-
-  websocket.onmessage = url === 'logs' ? messageHandler : debounce(messageHandler, 100)
-
-  return {
-    data,
-    close,
-  }
+  return { data, close }
 }
 
 export const probeClashChannel = async (
@@ -174,7 +163,7 @@ export const probeClashChannel = async (
     const res = await fetch(`${getUrlFromBackend(backend)}/version`, {
       method: 'GET',
       headers: {
-        Authorization: `Bearer ${backend.password}`,
+        Authorization: hostAuthorization(),
       },
       signal: controller.signal,
     })
@@ -245,7 +234,7 @@ export const upgradeCoreAPI = (type: 'release' | 'alpha' | 'auto') => {
 }
 
 export const restartCoreAPI = () => {
-  return axios.post('/restart')
+  return Promise.reject(new Error('Core restart is managed by the native host'))
 }
 
 export const upgradeUIAPI = () => {
@@ -281,4 +270,36 @@ export const blockConnectionByIdAPI = (id: string) => {
 
 export const toggleRuleDisabledRefindAPI = (uuid: string) => {
   return axios.put(`/rules/${encodeURIComponent(uuid)}`)
+}
+
+// City data is optional; only the explicit POST asks the native host to
+// download the fixed release. Lookup IPs stay on the authenticated loopback API.
+export interface HostCityStatus {
+  state: 'missing' | 'downloading' | 'ready' | 'error'
+  reason?: string
+  release: string
+  downloadBytes: number
+  storedBytes: number
+  received: number
+}
+export const fetchHostCityStatus = () =>
+  axios.get<HostCityStatus>('/ohos/geoip/status', { timeout: 5000 })
+export const downloadHostCity = (release: string) =>
+  axios.post<HostCityStatus>(
+    '/ohos/geoip/download',
+    { confirmDownload: true, release },
+    { timeout: 185000 },
+  )
+export const cancelHostCity = () => axios.post('/ohos/geoip/cancel')
+export const lookupHostCity = async (ips: string[], locale: string) => {
+  const locations: Record<string, EarthLocation | null> = {}
+  for (let offset = 0; offset < ips.length; offset += 128) {
+    const response = await axios.post<{ locations: typeof locations }>(
+      '/ohos/geoip/lookup',
+      { ips: ips.slice(offset, offset + 128), locale },
+      { timeout: 5000 },
+    )
+    Object.assign(locations, response.data.locations)
+  }
+  return locations
 }

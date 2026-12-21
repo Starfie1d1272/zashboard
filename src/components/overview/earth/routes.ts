@@ -130,7 +130,7 @@ export const buildEarthRoutes = async (
 ) => {
   const normalizedOrigin = normalizeIP(originIP)
 
-  if (!normalizedOrigin) return { routes: [] as EarthRoute[], origin: null }
+  // A missing origin is not guessed; destination markers still work locally.
 
   const candidates = extractCandidates(connections)
   const unresolvedHosts = [
@@ -141,7 +141,7 @@ export const buildEarthRoutes = async (
     ),
   ]
   const resolvedIPs =
-    resolveDestinationIPs && unresolvedHosts.length > 0
+    normalizedOrigin && resolveDestinationIPs && unresolvedHosts.length > 0
       ? await resolveDestinationIPs(unresolvedHosts)
       : {}
 
@@ -155,14 +155,16 @@ export const buildEarthRoutes = async (
     (candidate): candidate is RouteCandidate & { destinationIP: string } =>
       candidate.destinationIP !== null,
   )
-  const ips = new Set<string>([normalizedOrigin])
+  const ips = new Set<string>(normalizedOrigin ? [normalizedOrigin] : [])
 
   for (const candidate of resolvedCandidates) ips.add(candidate.destinationIP)
 
   const locations = await lookup([...ips], locale)
-  const origin = resolveOrigin(normalizedOrigin, locations[normalizedOrigin], preferredOrigin)
+  const origin = normalizedOrigin
+    ? resolveOrigin(normalizedOrigin, locations[normalizedOrigin], preferredOrigin)
+    : null
 
-  if (!origin) return { routes: [] as EarthRoute[], origin: null }
+  // Unknown local position produces no invented origin marker or route arc.
 
   const aggregated = new Map<string, EarthRoute>()
 
@@ -172,7 +174,7 @@ export const buildEarthRoutes = async (
     if (!destination) continue
 
     const path: EarthRoute['path'] = [
-      { ...origin, role: 'origin' },
+      ...(origin ? [{ ...origin, role: 'origin' as const }] : []),
       { ...destination, role: 'destination' },
     ]
     const key = path.map((point) => `${point.role}:${coordinateKey(point)}`).join('>')

@@ -52,7 +52,15 @@ export type GeoDatabaseStatus =
   'checking' | 'idle' | 'loading-cache' | 'downloading' | 'ready' | 'error'
 
 export type GeoDatabaseError =
-  'space' | 'network' | 'decompress' | 'invalid' | 'storage' | 'unsupported' | 'unknown'
+  | 'space'
+  | 'network'
+  | 'decompress'
+  | 'invalid'
+  | 'storage'
+  | 'unsupported'
+  | 'unknown'
+  | 'host-offline'
+  | 'host-timeout'
 
 export type GeoWorkerRequest =
   | { type: 'init' }

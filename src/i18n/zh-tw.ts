@@ -525,6 +525,13 @@ const zhTW: LANG_MESSAGE = {
   folder_preview: '自動匹配的代理組',
   folder_no_matches: '沒有符合的代理組',
   folder_delete_confirm: '確認刪除資料夾「{name}」？',
+  earthHostLocalLookup: '本機查詢',
+  earthHostCityConsent:
+    '下載固定版本 DB-IP 城市庫約 60.2 MB，儲存約 127 MB。下載伺服器可看到網路出口 IP；查詢 IP 和訪問目標僅在本機處理。點擊下載後才連網。',
+  earthHostCityLater: '稍後下載，查看星空',
+  earthHostCityScope: '僅估算已解析公網 IP 的目的地；不定位本機，不額外查詢訪問網域。',
+  'earthDatabaseError_host-timeout': '城市庫下載逾時，網路恢復後可重試。',
+  'earthDatabaseError_host-offline': '離線面板暫未提供城市定位，可繼續查看連線和策略組。',
 }
 
 export default zhTW

@@ -525,6 +525,13 @@ const zh: LANG_MESSAGE = {
   folder_preview: '自动匹配的代理组',
   folder_no_matches: '没有匹配的代理组',
   folder_delete_confirm: '确认删除文件夹「{name}」？',
+  earthHostLocalLookup: '本机查询',
+  earthHostCityConsent:
+    '下载固定版本 DB-IP 城市库约 60.2 MB，存储约 127 MB。下载服务器可看到网络出口 IP；查询 IP 和访问目标仅在本机处理。点击下载后才联网。',
+  earthHostCityLater: '稍后下载，查看星空',
+  earthHostCityScope: '仅估算已解析公网 IP 的目的地；不定位本机，不额外查询访问域名。',
+  'earthDatabaseError_host-timeout': '城市库下载超时，网络恢复后可重试。',
+  'earthDatabaseError_host-offline': '离线面板暂未提供城市定位，可继续查看连接和策略组。',
 }
 
 export default zh

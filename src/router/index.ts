@@ -2,7 +2,7 @@ import { ROUTE_NAME } from '@/constant'
 import { resolvePageTransition } from '@/helper/page-transition'
 import { getLabelFromBackend } from '@/helper/utils'
 import { i18n } from '@/i18n'
-import { language } from '@/store/settings'
+import { language, splitOverviewPage } from '@/store/settings'
 import { activeBackend } from '@/store/setup'
 import HomePage from '@/views/HomePage.vue'
 import ProxiesPage from '@/views/ProxiesPage.vue'
@@ -48,7 +48,9 @@ const router = createRouter({
   routes: [
     {
       path: '/',
-      redirect: ROUTE_NAME.proxies,
+      redirect: () => ({
+        name: splitOverviewPage.value ? ROUTE_NAME.overview : ROUTE_NAME.proxies,
+      }),
       component: HomePage,
       children: childrenRouter,
     },

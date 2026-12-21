@@ -35,6 +35,7 @@ export default defineConfig({
     vueJsx(),
     VitePWA({
       registerType: 'autoUpdate',
+      injectRegister: null, // ArkWeb owns resource versions; no persistent service worker.
       includeAssets: ['favicon.svg', 'favicon-dark.svg'],
       workbox: {
         // The globe is lazy-loaded, but its local textures and bundled attribution must

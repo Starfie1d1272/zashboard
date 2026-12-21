@@ -8,7 +8,7 @@ import {
 } from '@/assembly/config'
 import { fetchProxies, flushSmartGroupWeights, hasSmartGroup } from '@/assembly/proxies'
 import { fetchRules } from '@/assembly/rules'
-import { restartCore } from '@/assembly/version'
+// Native host owns core restart lifecycle.
 import { BACKEND_ITEM_KEYS } from '@/config/settings-items'
 import { showConfirmDialog } from '@/helper/confirm-dialog'
 import { notifyActionPending, showNotification } from '@/helper/notification'
@@ -19,7 +19,6 @@ import { activeBackend } from '@/store/setup'
 import {
   ArrowDownTrayIcon,
   ArrowPathIcon,
-  ArrowPathRoundedSquareIcon,
   ArrowUpCircleIcon,
   PencilSquareIcon,
   TrashIcon,
@@ -46,7 +45,6 @@ const reloadAll = () => {
   fetchProxies()
 }
 
-const isCoreRestarting = ref(false)
 const isConfigReloading = ref(false)
 const isGeoUpdating = ref(false)
 const isDNSCacheFlushing = ref(false)
@@ -103,22 +101,6 @@ export const backendActions = computed<BackendAction[]>(() => {
   }
 
   if (hasCore.value) {
-    actions.push({
-      key: k.restartCore,
-      label: 'restartCore',
-      icon: ArrowPathRoundedSquareIcon,
-      running: isCoreRestarting.value,
-      opensModal: false,
-      run: () =>
-        runOnce(
-          'restartCore',
-          isCoreRestarting,
-          restartCore,
-          'restartCoreSuccess',
-          () => setTimeout(reloadAll, 500),
-          { title: 'restartCore', message: 'restartCoreConfirm' },
-        ),
-    })
     actions.push({
       key: k.reloadConfigs,
       label: 'reloadConfigs',
