@@ -29,7 +29,6 @@ pnpm test:bench --cpu 10                    # 关键:限速到 1/10,才接近真
 | `--cpu`                             | 1                  | CPU 限速倍率,`10` ≈ 中低端手机,`20` ≈ 路由器旁边那台老机器   |
 | `--repeat`                          | 3                  | 跑几次取中位数(单次噪声很大,别只跑一次)                      |
 | `--width` / `--height` / `--mobile` | 1440 / 900 / false | 视口,手机形态用 `--width 390 --height 844 --mobile`          |
-| `--url`                             | 无                 | 不起内置静态服务,直接测已经跑着的地址(如 `pnpm dev` 的 5173) |
 | `--json`                            | false              | 输出 JSON,方便自己存下来对比                                 |
 | `--headful`                         | false              | 想亲眼看看的时候用                                           |
 
@@ -51,7 +50,7 @@ pnpm test:verify
 pnpm test:verify --groups 100 --nodes 50 --conns 1000   # 换个负载再跑一遍
 ```
 
-参数同基准脚本的 `--groups` / `--nodes` / `--conns`(默认 60 / 30 / 300),另有 `--url`、`--headful`。
+参数同基准脚本的 `--groups` / `--nodes` / `--conns`(默认 60 / 30 / 300),另有 `--headful`。
 
 代理页的优化很容易「快了但坏了」,这个脚本盯的就是那些不会报错、只会悄悄不对的地方:
 
@@ -78,13 +77,13 @@ node test/collapse.mjs
 
 ## 单独用假后端
 
-想用真浏览器手动点，可以只把假后端跑起来:
+可以单独启动假后端并直接请求模拟 API：
 
 ```bash
 node test/mock-server.mjs --groups 150 --nodes 60 --conns 300 --port 9999
 ```
 
-然后 `pnpm dev`,在面板里添加后端 `http://127.0.0.1:9999`(密码留空)。
+要查看接入假后端的面板，运行 `pnpm test:verify --headful`。
 
 它实现了面板会用到的那部分 Clash API:`/version` `/configs` `/proxies` `/providers/proxies`
 `/rules`,测速端点,以及 `/connections` `/traffic` `/memory` 三个 WebSocket。
@@ -111,6 +110,5 @@ test/
 
 - **PWA 的 service worker 会拿旧构建应付请求**,量到的就不是刚 build 的那份。脚本里统一
   开了 `Network.setBypassServiceWorker`。
-- **`localStorage` 要等页面真的落到应用 origin 之后再写**。写早了会写进 `about:blank` 的
-  存储区,应用一个字节也读不到,表现是「面板读不到本机会话」。
+- **宿主会话须在首屏脚本执行前注入**。临时 Chrome 将固定回环地址映射到测试服务端口，模拟版本化页面路径与内存会话。
 - **不限速的开发机测不出问题**。issue 里那台设备大约相当于 `--cpu 10` ~ `--cpu 20`。

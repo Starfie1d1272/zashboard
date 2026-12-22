@@ -8,54 +8,58 @@ import { createMockServer } from '../mock-server.mjs'
 import { connectBrowser, waitFor } from './cdp.mjs'
 import { launchChrome } from './chrome.mjs'
 import { findFreePort } from './ports.mjs'
-import { serveDirectory } from './static-server.mjs'
+import { servePanel } from './static-server.mjs'
 
 const REPO_ROOT = join(import.meta.dirname, '..', '..')
 
-export const DIST_DIR = join(REPO_ROOT, 'dist')
+const DIST_DIR = join(REPO_ROOT, 'dist')
+const version = 'a'.repeat(64)
+const secret = 'b'.repeat(64)
+const prefix = `/ui/versions/${version}/`
+const panelUrl = `http://127.0.0.1:9090${prefix}`
 
 export const startHarness = async ({
   groups = 150,
   nodes = 60,
   connections = 300,
-  appUrl,
   headless = true,
 } = {}) => {
-  if (!appUrl && !existsSync(join(DIST_DIR, 'index.html'))) {
-    throw new Error('dist/ 里没有构建产物,先跑 pnpm build(或用 --url 指到已经跑着的服务)')
+  if (!existsSync(join(DIST_DIR, 'index.html'))) {
+    throw new Error('dist/ 里没有构建产物，先运行 pnpm build')
   }
 
-  const mock = await createMockServer({ groups, nodes, connections })
-  const app = appUrl ? { url: appUrl, close: () => {} } : await serveDirectory(DIST_DIR)
+  const mock = await createMockServer({
+    groups,
+    nodes,
+    connections,
+    panel: { prefix, serve: servePanel(DIST_DIR, prefix) },
+  })
   const debuggingPort = await findFreePort()
-  const chrome = await launchChrome({ port: debuggingPort, headless })
-  const browser = await connectBrowser(debuggingPort)
+  let chrome
+  let browser
+  try {
+    chrome = await launchChrome({
+      port: debuggingPort,
+      headless,
+      args: [
+        '--no-proxy-server',
+        `--host-resolver-rules=MAP 127.0.0.1:9090 127.0.0.1:${mock.port}`,
+      ],
+    })
+    browser = await connectBrowser(debuggingPort)
+  } catch (error) {
+    await chrome?.close()
+    await mock.close()
+    throw error
+  }
 
-  /*
-   * 面板只从原生宿主注入的内存会话启动，测试需要在首屏脚本执行前注入
-   * bootstrap，并等待当前本机会话探测完成。
-   */
   const openProxiesPage = async ({ cpuThrottling = 1, viewport = {}, settings = {} } = {}) => {
     const page = await browser.newPage({ cpuThrottling, ...viewport })
 
     /* bootstrap 必须在应用脚本读取之前落地。 */
     await page.call('Page.addScriptToEvaluateOnNewDocument', {
       source: `
-        localStorage.setItem('setup/api-list', ${JSON.stringify(
-          JSON.stringify([
-            {
-              uuid: 'perf',
-              type: 'clash',
-              protocol: 'http',
-              host: '127.0.0.1',
-              port: String(mock.port),
-              password: '',
-              secondaryPath: '',
-              label: 'perf',
-            },
-          ]),
-        )})
-        localStorage.setItem('setup/active-uuid', 'perf')
+        window.__OHOS_PANEL_BOOTSTRAP__ = ${JSON.stringify({ secret, version })}
         ${Object.entries(settings)
           .map(
             ([key, value]) =>
@@ -68,25 +72,15 @@ export const startHarness = async ({
     // 计时起点定在这里:冷启动不算用户的等待,「打开代理页到看见卡片」才是
     const navigationStartedAt = Date.now()
 
-    await page.goto(`${app.url}/#/proxies`)
-
-    if ((await page.evaluate(`localStorage.getItem('setup/active-uuid')`)) !== 'perf') {
-      await page.close()
-      throw new Error('后端配置没写进 localStorage,seed 逻辑或存储键可能变了')
-    }
+    await page.goto(`${panelUrl}#/proxies`)
 
     const proxiesPage = withProxiesHelpers(page)
-
     proxiesPage.navigationStartedAt = navigationStartedAt
-    // 起不来就当场说清楚:多半是 dist 太旧、mock 没连上,或者路由守卫把页面留在了 /setup
-    // 轮询间隔放宽些:限速跑基准时,每次 evaluate 都在跟被测页面抢主线程
-    const ready = await waitFor(
-      async () =>
-        await page.evaluate(
-          `Boolean(document.querySelector('.overflow-y-scroll')) && location.hash.includes('proxies')`,
-        ),
-      { timeout: 30000, interval: 200 },
-    )
+    // 等待卡片从 mock 数据渲染，确认宿主会话确实连通。
+    const ready = await waitFor(async () => (await proxiesPage.groupCardCount()) > 0, {
+      timeout: 30000,
+      interval: 100,
+    })
 
     if (ready === null) {
       const href = await page.evaluate('location.href')
@@ -101,7 +95,6 @@ export const startHarness = async ({
 
   return {
     mock,
-    app,
     openProxiesPage,
     setMockControl: (control) =>
       fetch(`${mock.url}/__mock/control`, {
@@ -111,7 +104,6 @@ export const startHarness = async ({
     async close() {
       browser.close()
       await chrome.close()
-      await app.close()
       await mock.close()
     },
   }
