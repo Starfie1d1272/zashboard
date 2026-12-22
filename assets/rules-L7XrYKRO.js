@@ -1,0 +1,1 @@
+import{Si as e,_i as t}from"./settings-B7ty3eaI.js";import{i as n}from"./SelectInput-G351X-wd.js";t();var r=e([]),i=e([]),a=async()=>{let e=await n.rules.fetch();r.value=e.rules,i.value=e.providers},o=(e,t)=>n.rules.toggleDisabled(e,t),s=e=>n.rules.updateProvider(e);export{s as a,o as i,i as n,r,a as t};

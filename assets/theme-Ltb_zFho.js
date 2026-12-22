@@ -1,0 +1,1 @@
+import{At as e,Fr as t,Kr as n}from"./settings-B7ty3eaI.js";n();var r=t(()=>(e.value,getComputedStyle(document.documentElement).getPropertyValue(`color-scheme`).trim().split(/\s+/).includes(`dark`)?`dark`:`light`));export{r as t};

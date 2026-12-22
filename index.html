@@ -1,0 +1,77 @@
+<!doctype html>
+<html lang="">
+  <head>
+    <meta charset="UTF-8" />
+    <title>zashboard</title>
+    <meta
+      name="viewport"
+      content="user-scalable=no, width=device-width, initial-scale=1, maximum-scale=1, viewport-fit=cover, interactive-widget=resizes-content"
+    />
+    <meta
+      name="description"
+      content="A lightweight dashboard for Mihomo and Mihomo Smart"
+    />
+    <link
+      rel="apple-touch-icon"
+      href="./apple-touch-icon.png"
+    />
+    <link
+      rel="icon"
+      href="./favicon.ico"
+      sizes="48x48"
+    />
+    <link
+      id="favicon"
+      rel="icon"
+      href="./favicon.svg"
+      sizes="any"
+      type="image/svg+xml"
+    />
+    <meta
+      name="theme-color"
+      content="#FFFFFF"
+    />
+    <script type="module" crossorigin src="./assets/index-CGEHOVFB.js"></script>
+    <link rel="modulepreload" crossorigin href="./assets/settings-B7ty3eaI.js">
+    <link rel="modulepreload" crossorigin href="./assets/ArrowUpIcon-BSHhze0N.js">
+    <link rel="modulepreload" crossorigin href="./assets/ArrowDownTrayIcon-CYPc0tdB.js">
+    <link rel="modulepreload" crossorigin href="./assets/ArrowPathIcon-85OSllav.js">
+    <link rel="modulepreload" crossorigin href="./assets/SelectInput-G351X-wd.js">
+    <link rel="modulepreload" crossorigin href="./assets/use-padding-for-views-BB7kl4z1.js">
+    <link rel="modulepreload" crossorigin href="./assets/ipaddr-CPn_nB9O.js">
+    <link rel="modulepreload" crossorigin href="./assets/p-limit-CBIYfXGz.js">
+    <link rel="modulepreload" crossorigin href="./assets/ProxyIcon-DcB8bDnT.js">
+    <link rel="modulepreload" crossorigin href="./assets/use-keyboard-J1qemlEg.js">
+    <link rel="modulepreload" crossorigin href="./assets/settings-CBg-5ze1.js">
+    <link rel="modulepreload" crossorigin href="./assets/vuedraggable.umd-CZuqYaQx.js">
+    <link rel="modulepreload" crossorigin href="./assets/TextInput-B61ip85L.js">
+    <link rel="modulepreload" crossorigin href="./assets/theme-Ltb_zFho.js">
+    <link rel="modulepreload" crossorigin href="./assets/chart-tooltip-t9QBWVQL.js">
+    <link rel="modulepreload" crossorigin href="./assets/rules-L7XrYKRO.js">
+    <link rel="modulepreload" crossorigin href="./assets/auto-import-settings-CSVSZVFV.js">
+    <link rel="modulepreload" crossorigin href="./assets/HighlightText-CCkcAGWC.js">
+    <link rel="modulepreload" crossorigin href="./assets/ProxyName-BT6bKnha.js">
+    <link rel="modulepreload" crossorigin href="./assets/ProxyGroupPanel-B4-GLCto.js">
+    <link rel="stylesheet" crossorigin href="./assets/use-padding-for-views-Dg_F9grP.css">
+    <link rel="stylesheet" crossorigin href="./assets/auto-import-settings-B0Pu7P58.css">
+    <link rel="stylesheet" crossorigin href="./assets/ProxyGroupPanel-DmEjMuG1.css">
+    <link rel="stylesheet" crossorigin href="./assets/index-C9Dfuopq.css">
+  <link rel="manifest" href="./manifest.webmanifest"><script id="vite-plugin-pwa:register-sw" src="./registerSW.js"></script></head>
+  <body class="h-dvh w-screen">
+    <div id="app"></div>
+    <script>
+      ;(function () {
+        const media = window.matchMedia('(prefers-color-scheme: dark)')
+        const favicon = document.getElementById('favicon')
+        const setFavicon = (isDark) => {
+          favicon.href = isDark ? './favicon-dark.svg' : './favicon.svg'
+        }
+
+        media.addEventListener('change', () => {
+          setFavicon(media.matches)
+        })
+        setFavicon(media.matches)
+      })()
+    </script>
+  </body>
+</html>
