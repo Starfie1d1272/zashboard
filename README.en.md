@@ -9,7 +9,7 @@
   <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/pairs%20with-Mihomo%20Native-ea580c?style=flat-square" alt="Pairs with Mihomo Native"></a>
 </p>
 
-[简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
+[简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) · [Cexing host](docs/cexing-host.md)
 
 Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
 
