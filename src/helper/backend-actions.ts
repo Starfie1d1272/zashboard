@@ -1,13 +1,6 @@
 import { hasCore } from '@/assembly/backend'
-import {
-  fetchConfigs,
-  flushDNSCache,
-  flushFakeIP,
-  reloadConfigs,
-  updateGeoData,
-} from '@/assembly/config'
-import { fetchProxies, flushSmartGroupWeights, hasSmartGroup } from '@/assembly/proxies'
-import { fetchRules } from '@/assembly/rules'
+import { flushDNSCache, flushFakeIP } from '@/assembly/config'
+import { flushSmartGroupWeights, hasSmartGroup } from '@/assembly/proxies'
 // Native host owns core restart lifecycle.
 import { BACKEND_ITEM_KEYS } from '@/config/settings-items'
 import { showConfirmDialog } from '@/helper/confirm-dialog'
@@ -16,13 +9,7 @@ import { notifyRequestError } from '@/helper/request-error'
 import { isSettingHidden } from '@/helper/settings'
 import { i18n } from '@/i18n'
 import { activeBackend } from '@/store/setup'
-import {
-  ArrowDownTrayIcon,
-  ArrowPathIcon,
-  ArrowUpCircleIcon,
-  PencilSquareIcon,
-  TrashIcon,
-} from '@heroicons/vue/24/outline'
+import { ArrowUpCircleIcon, TrashIcon } from '@heroicons/vue/24/outline'
 import { computed, ref, type Component, type Ref } from 'vue'
 
 const k = BACKEND_ITEM_KEYS
@@ -37,16 +24,7 @@ export type BackendAction = {
 }
 
 export const showUpgradeCoreModal = ref(false)
-export const showUpdateConfigModal = ref(false)
 
-const reloadAll = () => {
-  fetchConfigs()
-  fetchRules()
-  fetchProxies()
-}
-
-const isConfigReloading = ref(false)
-const isGeoUpdating = ref(false)
 const isDNSCacheFlushing = ref(false)
 const isFakeIPFlushing = ref(false)
 const isSmartWeightsFlushing = ref(false)
@@ -97,41 +75,6 @@ export const backendActions = computed<BackendAction[]>(() => {
       running: false,
       opensModal: true,
       run: () => (showUpgradeCoreModal.value = true),
-    })
-  }
-
-  if (hasCore.value) {
-    actions.push({
-      key: k.reloadConfigs,
-      label: 'reloadConfigs',
-      icon: ArrowPathIcon,
-      running: isConfigReloading.value,
-      opensModal: false,
-      run: () =>
-        runOnce(
-          'reloadConfigs',
-          isConfigReloading,
-          reloadConfigs,
-          'reloadConfigsSuccess',
-          reloadAll,
-        ),
-    })
-    actions.push({
-      key: k.updateConfigs,
-      label: 'updateConfigs',
-      icon: PencilSquareIcon,
-      running: false,
-      opensModal: true,
-      run: () => (showUpdateConfigModal.value = true),
-    })
-    actions.push({
-      key: k.updateGeoDatabase,
-      label: 'updateGeoDatabase',
-      icon: ArrowDownTrayIcon,
-      running: isGeoUpdating.value,
-      opensModal: false,
-      run: () =>
-        runOnce('updateGeoDatabase', isGeoUpdating, updateGeoData, 'updateGeoSuccess', reloadAll),
     })
   }
 

@@ -32,13 +32,6 @@ export const updateConfigs = async (cfg: Record<string, string | boolean | objec
   fetchConfigs()
 }
 
-export const reloadConfigs = () => driver.config.reload()
-
-export const loadConfigs = (config: { path?: string; payload?: string }, force?: boolean) =>
-  driver.config.load(config, force)
-
-export const updateGeoData = () => driver.config.updateGeoData()
-
 export const flushFakeIP = () => driver.config.flushFakeIP()
 
 export const flushDNSCache = () => driver.config.flushDNSCache()

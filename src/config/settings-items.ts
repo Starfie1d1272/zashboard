@@ -57,21 +57,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         section: 'settingsSectionCoreOperations',
       },
       {
-        key: `${SETTINGS_MENU_KEY.backend}.reloadConfigs`,
-        label: 'reloadConfigs',
-        section: 'settingsSectionCoreOperations',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.updateConfigs`,
-        label: 'updateConfigs',
-        section: 'settingsSectionCoreOperations',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.updateGeoDatabase`,
-        label: 'updateGeoDatabase',
-        section: 'settingsSectionCoreOperations',
-      },
-      {
         key: `${SETTINGS_MENU_KEY.backend}.flushDNSCache`,
         label: 'flushDNSCache',
         section: 'settingsSectionCoreOperations',

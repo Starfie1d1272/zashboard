@@ -209,24 +209,6 @@ export const toggleRuleDisabledAPI = (data: Record<number, boolean>) => {
   return axios.patch(`/rules/disable`, data)
 }
 
-export const reloadConfigsAPI = () => {
-  return axios.put('/configs?reload=true', { path: '', payload: '' })
-}
-
-export const updateConfigsAPI = (
-  config: { path?: string; payload?: string },
-  force: boolean = false,
-) => {
-  return axios.put(`/configs${force ? '?force=true' : ''}`, {
-    path: config.path || '',
-    payload: config.payload || '',
-  })
-}
-
-export const updateGeoDataAPI = () => {
-  return axios.post('/configs/geo')
-}
-
 export const upgradeCoreAPI = (type: 'release' | 'alpha' | 'auto') => {
   const url = type === 'auto' ? '/upgrade' : `/upgrade?channel=${type}`
 
