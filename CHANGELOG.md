@@ -1,8 +1,14 @@
 # Changelog
 
+## [3.31.1](https://github.com/Starfie1d1272/zashboard/compare/v3.31.0...v3.31.1) (2026-12-23)
+
+### Features
+
+* publish the `dist-cdn-fonts.zip` archive and `gh-pages-cdn-fonts` branch in the same layout as the original project for router plugins and dashboard aggregators
+
 ## [3.31.0](https://github.com/Starfie1d1272/zashboard/compare/v3.30.0...v3.31.0) (2026-12-14)
 
-First release of the independently maintained fork. Documentation, release tooling and screenshots were reworked, and the dashboard now targets Mihomo and Mihomo Smart only.
+First independently maintained release. Documentation, release tooling and screenshots were reworked, and the dashboard now targets Mihomo and Mihomo Smart only.
 
 ### Features
 
