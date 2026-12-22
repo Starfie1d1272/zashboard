@@ -55,11 +55,6 @@ const router = createRouter({
       children: childrenRouter,
     },
     {
-      path: '/setup',
-      name: ROUTE_NAME.setup,
-      component: () => import('@/views/SetupPage.vue'),
-    },
-    {
       path: '/:catchAll(.*)',
       redirect: ROUTE_NAME.proxies,
     },
@@ -77,10 +72,6 @@ const setTitleByName = (name: string | symbol | undefined) => {
 
 router.beforeEach((to, from) => {
   resolvePageTransition(to, from)
-
-  if (!activeBackend.value && to.name !== ROUTE_NAME.setup) {
-    router.push({ name: ROUTE_NAME.setup, query: to.query })
-  }
 })
 
 router.afterEach((to) => {

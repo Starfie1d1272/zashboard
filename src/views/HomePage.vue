@@ -86,7 +86,6 @@ import { isBackendAvailable } from '@/assembly/probe'
 import { startBackendSession } from '@/assembly/session'
 import SideBar from '@/components/sidebar/SideBar.vue'
 import { dockTop } from '@/helper/padding-views'
-import { checkUIUpdate } from '@/assembly/version'
 import { pageTransitionMode, pageTransitionName } from '@/helper/page-transition'
 import { useSwipeRouter } from '@/composables/use-swipe-router'
 import { ROUTE_ICON_MAP, ROUTE_NAME } from '@/constant'
@@ -155,8 +154,6 @@ watch(documentVisible, () => {
   if (documentVisible.value !== 'visible') return
   fetchProxies()
 })
-
-checkUIUpdate()
 </script>
 
 <style>

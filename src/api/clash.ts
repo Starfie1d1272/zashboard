@@ -209,20 +209,6 @@ export const toggleRuleDisabledAPI = (data: Record<number, boolean>) => {
   return axios.patch(`/rules/disable`, data)
 }
 
-export const upgradeCoreAPI = (type: 'release' | 'alpha' | 'auto') => {
-  const url = type === 'auto' ? '/upgrade' : `/upgrade?channel=${type}`
-
-  return axios.post(url)
-}
-
-export const restartCoreAPI = () => {
-  return Promise.reject(new Error('Core restart is managed by the native host'))
-}
-
-export const upgradeUIAPI = () => {
-  return axios.post('/upgrade/ui')
-}
-
 export const getStorageAPI = () => {
   return axios.get<Record<string, unknown>>(`/storage/zashboard`)
 }

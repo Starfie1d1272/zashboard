@@ -32,16 +32,13 @@ export const startHarness = async ({
   const browser = await connectBrowser(debuggingPort)
 
   /*
-   * 直接开 #/proxies?hostname=... 是不行的:没有后端时路由守卫会先跳到 /setup,
-   * hash 上的 query 在这一跳里就丢了。所以先落地 localStorage 再进代理页。
+   * 面板只从原生宿主注入的内存会话启动，测试需要在首屏脚本执行前注入
+   * bootstrap，并等待当前本机会话探测完成。
    */
   const openProxiesPage = async ({ cpuThrottling = 1, viewport = {}, settings = {} } = {}) => {
     const page = await browser.newPage({ cpuThrottling, ...viewport })
 
-    /*
-     * seed 必须在应用脚本读取 localStorage 之前落地。先加载首屏再写,会和 setup 页
-     * 的自动探测抢同一组键,偶发停在 /setup。
-     */
+    /* bootstrap 必须在应用脚本读取之前落地。 */
     await page.call('Page.addScriptToEvaluateOnNewDocument', {
       source: `
         localStorage.setItem('setup/api-list', ${JSON.stringify(

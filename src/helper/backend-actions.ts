@@ -1,15 +1,12 @@
-import { hasCore } from '@/assembly/backend'
 import { flushDNSCache, flushFakeIP } from '@/assembly/config'
 import { flushSmartGroupWeights, hasSmartGroup } from '@/assembly/proxies'
-// Native host owns core restart lifecycle.
 import { BACKEND_ITEM_KEYS } from '@/config/settings-items'
 import { showConfirmDialog } from '@/helper/confirm-dialog'
 import { notifyActionPending, showNotification } from '@/helper/notification'
 import { notifyRequestError } from '@/helper/request-error'
-import { isSettingHidden } from '@/helper/settings'
 import { i18n } from '@/i18n'
 import { activeBackend } from '@/store/setup'
-import { ArrowUpCircleIcon, TrashIcon } from '@heroicons/vue/24/outline'
+import { TrashIcon } from '@heroicons/vue/24/outline'
 import { computed, ref, type Component, type Ref } from 'vue'
 
 const k = BACKEND_ITEM_KEYS
@@ -19,11 +16,8 @@ export type BackendAction = {
   label: string
   icon: Component
   running: boolean
-  opensModal: boolean
   run: () => void
 }
-
-export const showUpgradeCoreModal = ref(false)
 
 const isDNSCacheFlushing = ref(false)
 const isFakeIPFlushing = ref(false)
@@ -67,23 +61,11 @@ export const backendActions = computed<BackendAction[]>(() => {
 
   const actions: BackendAction[] = []
 
-  if (hasCore.value && !activeBackend.value.disableUpgradeCore) {
-    actions.push({
-      key: k.upgradeCore,
-      label: 'upgradeCore',
-      icon: ArrowUpCircleIcon,
-      running: false,
-      opensModal: true,
-      run: () => (showUpgradeCoreModal.value = true),
-    })
-  }
-
   actions.push({
     key: k.flushDNSCache,
     label: 'flushDNSCache',
     icon: TrashIcon,
     running: isDNSCacheFlushing.value,
-    opensModal: false,
     run: () => runOnce('flushDNSCache', isDNSCacheFlushing, flushDNSCache, 'flushDNSCacheSuccess'),
   })
 
@@ -92,7 +74,6 @@ export const backendActions = computed<BackendAction[]>(() => {
     label: 'flushFakeIP',
     icon: TrashIcon,
     running: isFakeIPFlushing.value,
-    opensModal: false,
     run: () => runOnce('flushFakeIP', isFakeIPFlushing, flushFakeIP, 'flushFakeIPSuccess'),
   })
 
@@ -102,7 +83,6 @@ export const backendActions = computed<BackendAction[]>(() => {
       label: 'flushSmartWeights',
       icon: TrashIcon,
       running: isSmartWeightsFlushing.value,
-      opensModal: false,
       run: () =>
         runOnce(
           'flushSmartWeights',
@@ -115,7 +95,3 @@ export const backendActions = computed<BackendAction[]>(() => {
 
   return actions
 })
-
-export const menuBackendActions = computed(() =>
-  backendActions.value.filter((action) => !isSettingHidden(action.key)),
-)

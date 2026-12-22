@@ -1,9 +1,5 @@
 <template>
   <div :class="wrapperClass">
-    <BackendSwitch
-      v-if="vertical"
-      compact
-    />
     <button
       class="btn btn-circle btn-sm"
       @click="isSidebarCollapsed = !isSidebarCollapsed"
@@ -17,7 +13,6 @@
 </template>
 
 <script setup lang="ts">
-import BackendSwitch from '@/components/settings/backend/BackendSwitch.vue'
 import { isSidebarCollapsed } from '@/store/settings'
 import { ArrowLeftCircleIcon, ArrowRightCircleIcon } from '@heroicons/vue/24/outline'
 import { computed } from 'vue'

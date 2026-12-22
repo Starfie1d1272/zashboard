@@ -1,7 +1,6 @@
 import {
   ArrowsRightLeftIcon,
   Cog6ToothIcon,
-  CubeTransparentIcon,
   DocumentTextIcon,
   GlobeAltIcon,
   Squares2X2Icon,
@@ -250,7 +249,6 @@ export enum ROUTE_NAME {
   logs = 'logs',
   rules = 'rules',
   settings = 'settings',
-  setup = 'setup',
 }
 
 export const ROUTE_ICON_MAP = {
@@ -260,7 +258,6 @@ export const ROUTE_ICON_MAP = {
   [ROUTE_NAME.rules]: SwatchIcon,
   [ROUTE_NAME.logs]: DocumentTextIcon,
   [ROUTE_NAME.settings]: Cog6ToothIcon,
-  [ROUTE_NAME.setup]: CubeTransparentIcon,
 }
 
 export enum TABLE_SIZE {

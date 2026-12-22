@@ -23,15 +23,12 @@ import {
   probeClashChannel,
   proxyProviderHealthCheckAPI,
   queryDNSAPI,
-  restartCoreAPI,
   selectProxyAPI,
   setStorageAPI,
   toggleRuleDisabledAPI,
   toggleRuleDisabledRefindAPI,
   updateProxyProviderAPI,
   updateRuleProviderAPI,
-  upgradeCoreAPI,
-  upgradeUIAPI,
 } from '@/api/clash'
 import { proxyMap } from '@/assembly/proxies/state'
 import { PROXY_TYPE } from '@/constant'
@@ -148,9 +145,6 @@ export const clashDriver: Driver = {
   system: {
     probe: (backend, timeout, signal) => probeClashChannel(backend, timeout, signal),
     fetchVersion: async () => (await fetchClashVersion()).data?.version || '',
-    upgradeCore: (channel) => done(upgradeCoreAPI(channel)),
-    restartCore: () => done(restartCoreAPI()),
-    upgradeUI: () => done(upgradeUIAPI()),
     getStorage: async () => (await getStorageAPI()).data,
     setStorage: (value) => done(setStorageAPI(value)),
     deleteStorage: () => done(deleteStorageAPI()),
