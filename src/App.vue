@@ -19,6 +19,7 @@ import {
 import { backgroundImage } from './helper/indexeddb'
 import { initNotification } from './helper/notification'
 import { emoji, font, theme } from './store/settings'
+import { activeBackend } from './store/setup'
 
 const app = ref<HTMLElement>()
 const toast = ref<HTMLElement>()
@@ -96,7 +97,7 @@ useKeyboard()
       aria-hidden="true"
       class="status-bar-tint"
     />
-    <RouterView />
+    <RouterView v-if="activeBackend" />
     <BackendConnectionError />
     <ConfirmDialogHost />
     <div

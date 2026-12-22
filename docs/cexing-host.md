@@ -13,11 +13,14 @@
 
 面板从「设置 → 后端」与快捷操作菜单中移除了以下入口及其专用实现：
 
+- 添加、编辑、切换或探测其他控制器
+- 内核重启、内核或面板自动检查与升级
+- 端口、TUN 与局域网监听编辑
 - 重载配置
 - 更新 / 导入配置（路径、YAML 内容与强制更新）
 - 更新通用 GEO 数据库
 
-面板不再发送 `PUT /configs`（含 reload、force、path、payload）或 `POST /configs/geo`。运行时会读取 `GET /configs`，并通过 `PATCH /configs` 修改宿主支持的模式、日志级别与监听项。
+面板不再发送 `PUT /configs`（含 reload、force、path、payload）或 `POST /configs/geo`。运行时会读取 `GET /configs`，并通过 `PATCH /configs` 修改宿主支持的模式与日志级别。
 
 城市 GeoIP 仍通过宿主接口按需下载、取消和查询：`/ohos/geoip/status`、`/ohos/geoip/download`、`/ohos/geoip/cancel`、`/ohos/geoip/lookup`。
 
@@ -26,9 +29,9 @@
 ## 连接与安全
 
 - 面板只连接单一回环后端 `http://127.0.0.1:9090`，不提供凭据编辑或远端目标。
-- 宿主注入的凭据仅保存在内存中，页面隐藏或收到撤销信号后立即清除，并关闭请求与 WebSocket。
+- 宿主注入的凭据仅保存在内存中，页面离开或收到撤销信号后立即清除，并关闭请求与 WebSocket。
 - REST 请求使用 `Authorization: Bearer`，WebSocket 使用 `token` 参数鉴权；未经宿主版本路径打开的页面不会获得会话。
-- 资源版本由 ArkWeb 管理，脱离宿主后不能自动重新建立匿名连接；连接失败时保留恢复与重试入口。
+- 资源版本由 ArkWeb 管理，缺少会话时提示从策星打开面板；已有会话的探测失败时可以重试。
 
 ## 构建与检查
 

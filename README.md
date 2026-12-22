@@ -11,9 +11,7 @@
 
 [English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [开发指南](docs/development.md) · [策星原生宿主](docs/cexing-host.md)
 
-Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
-
-搭配 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) 可以把内核和本面板部署为系统原生服务，开机自启且无需常驻客户端。
+这是策星 HarmonyOS 原生宿主使用的 Zashboard 面板。通过策星打开面板即可切换节点、查看连接或排查分流问题。部署、资源版本与内核生命周期由策星管理。
 
 <p align="center">
   <img src="readme/overview-zh.webp" width="100%" alt="独立概览页中的实时流量与 3D 地球">
@@ -25,27 +23,16 @@ Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [
 
 <sub>截图使用演示数据。</sub>
 
-## 快速开始
+## 使用
 
-从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`，或按[开发指南](docs/development.md)从源码构建。若尚无正式版本，可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 最近一次成功构建中下载 `dashboard`，解压后取出 `dist.zip`。
-
-将 `dist/` 中的文件放入 Mihomo 配置目录下的 `ui/`，确认路径为 `ui/index.html`。在已有配置中设置以下两项，保留原有的控制器地址和密钥。
-
-```yaml
-external-controller: 127.0.0.1:9090
-external-ui: ui
-```
-
-重载配置后打开 [本地面板](http://127.0.0.1:9090/ui/)。首次访问会尝试连接同源内核，启用认证时按提示输入密钥。
-
-默认启用独立概览页和面板自动升级。内核只检查更新，保留手动升级。迁移前请核对 [面板下载地址](docs/deployment.md#配置面板下载地址)。
+连接策星 VPN 后，从应用内打开面板。构建和打包方式见[策星原生宿主](docs/cexing-host.md)。独立部署的 Zashboard 文档见本仓库 [`main` 分支](https://github.com/Starfie1d1272/zashboard/tree/main)。
 
 ## 使用技巧
 
 - **代理**　右键点击节点或代理组测速。代理组按 `GLOBAL` 中的顺序排列，Smart 组支持按权重排序。
 - **连接**　拖动表格查看各列，右键复制单元格内容。可按来源、目标或规则筛选连接。
 - **概览**　查看实时流量、连接拓扑与 3D 地球，按需调整卡片顺序和可见性。
-- **外观**　切换主题、字体和布局。支持 PWA，可在支持的浏览器中添加到主屏幕。
+- **外观**　切换主题、字体和布局。
 
 ## 项目来源
 

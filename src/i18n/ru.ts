@@ -165,6 +165,8 @@ const ru: LANG_MESSAGE = {
   etentionLimit: 'Лимит хранения журнала',
   DNSQuery: 'DNS-запрос',
   confirm: 'Подтвердить',
+  panelSessionUnavailable:
+    'Откройте панель из приложения Cexing, чтобы подключиться к локальному ядру.',
   backendConnecting: 'Подключение...',
   backendUnreachable: 'Ошибка подключения',
   diagnosisUnauthorized: 'Неверный пароль: бэкенд отклонил учётные данные.',

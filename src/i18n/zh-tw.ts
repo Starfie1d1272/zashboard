@@ -164,6 +164,7 @@ const zhTW: LANG_MESSAGE = {
   etentionLimit: '日誌保留條數',
   DNSQuery: 'DNS 查詢',
   confirm: '確定',
+  panelSessionUnavailable: '請從策星開啟面板以連線至本機核心。',
   backendConnecting: '正在連線...',
   backendUnreachable: '連線失敗',
   diagnosisUnauthorized: '密碼不對，後端拒絕了這次請求',

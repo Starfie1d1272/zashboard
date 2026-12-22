@@ -1,5 +1,4 @@
-import MetacubexLogo from '@/assets/images/metacubex.jpg'
-import { MIHOMO, MIHOMO_CHANNEL } from '@/constant'
+import { MIHOMO } from '@/constant'
 import { getRequestErrorMessage } from '@/helper/request-error'
 import { activeBackend } from '@/store/setup'
 import type { Backend } from '@/types'
@@ -20,11 +19,6 @@ export type BackendProbe = {
 }
 
 export const backendProbe = ref<BackendProbe | undefined>()
-
-export const coreBrand = computed(() => ({
-  logo: MetacubexLogo,
-  url: MIHOMO_CHANNEL[mihomo.value?.[0] ?? MIHOMO.Meta].url,
-}))
 
 export const mihomo = computed<[MIHOMO, string] | undefined>(() => {
   if (!hasCore.value) return undefined

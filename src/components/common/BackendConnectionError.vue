@@ -1,45 +1,49 @@
 <template>
   <Transition name="connection-error">
     <div
-      v-if="visible && activeBackend"
+      v-if="!activeBackend || failed"
+      role="alert"
       class="bg-base-200/80 fixed inset-0 z-[100000] flex items-center justify-center overflow-auto p-4 backdrop-blur-sm"
     >
       <div
         class="border-base-border bg-base-100 flex w-96 max-w-full flex-col gap-3 rounded-xl border px-6 py-5 shadow-lg"
       >
-        <div class="flex items-start gap-3">
-          <span
-            class="bg-error/10 text-error flex h-10 w-10 flex-none items-center justify-center rounded-lg"
-          >
-            <ExclamationTriangleIcon class="h-5 w-5" />
-          </span>
-          <div class="min-w-0 flex-1">
-            <h1 class="text-base font-medium">{{ $t('backendUnreachable') }}</h1>
-            <div class="text-base-content/60 truncate text-sm">{{ label }}</div>
-            <div
-              v-if="url !== label"
-              class="text-base-content/40 truncate text-xs"
+        <p v-if="!activeBackend">{{ $t('panelSessionUnavailable') }}</p>
+        <template v-else>
+          <div class="flex items-start gap-3">
+            <span
+              class="bg-error/10 text-error flex h-10 w-10 flex-none items-center justify-center rounded-lg"
             >
-              {{ url }}
+              <ExclamationTriangleIcon class="h-5 w-5" />
+            </span>
+            <div class="min-w-0 flex-1">
+              <h1 class="text-base font-medium">{{ $t('backendUnreachable') }}</h1>
+              <div class="text-base-content/60 truncate text-sm">{{ label }}</div>
+              <div
+                v-if="url !== label"
+                class="text-base-content/40 truncate text-xs"
+              >
+                {{ url }}
+              </div>
             </div>
           </div>
-        </div>
 
-        <div class="bg-error/10 text-error rounded-lg px-3 py-2 text-xs leading-5 break-all">
-          {{ detail || $t('backendConnectionFailed') }}
-        </div>
+          <div class="bg-error/10 text-error rounded-lg px-3 py-2 text-xs leading-5 break-all">
+            {{ detail || $t('backendUnreachable') }}
+          </div>
 
-        <button
-          class="btn btn-primary btn-sm w-full"
-          :disabled="isRetrying"
-          @click="retry"
-        >
-          <span
-            v-if="isRetrying"
-            class="loading loading-spinner loading-xs"
-          ></span>
-          {{ isRetrying ? $t('backendConnecting') : $t('retry') }}
-        </button>
+          <button
+            class="btn btn-primary btn-sm w-full"
+            :disabled="isRetrying"
+            @click="retry"
+          >
+            <span
+              v-if="isRetrying"
+              class="loading loading-spinner loading-xs"
+            ></span>
+            {{ isRetrying ? $t('backendConnecting') : $t('retry') }}
+          </button>
+        </template>
       </div>
     </div>
   </Transition>
@@ -72,8 +76,6 @@ watch(
   { immediate: true },
 )
 
-const visible = computed(() => failed.value)
-
 const label = computed(() => (activeBackend.value ? getLabelFromBackend(activeBackend.value) : ''))
 const url = computed(() => (activeBackend.value ? getBackendProbeUrl(activeBackend.value) : ''))
 
@@ -86,10 +88,9 @@ watch(
     }
     if (value.status !== 'failed') return
 
-    const target = value.uuid
     const described = await describeConnectionError(value.message, url.value)
 
-    if (activeUuid.value === target) {
+    if (probe.value === value) {
       detail.value = described
     }
   },

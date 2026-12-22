@@ -163,6 +163,7 @@ const en = {
   etentionLimit: 'Log retention limit',
   DNSQuery: 'DNS query',
   confirm: 'Confirm',
+  panelSessionUnavailable: 'Open the dashboard from Cexing to connect to the local core.',
   backendConnecting: 'Connecting...',
   backendUnreachable: 'Connection failed',
   diagnosisUnauthorized: 'Wrong password: the backend rejected the credentials.',

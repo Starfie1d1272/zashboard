@@ -164,6 +164,7 @@ const zh: LANG_MESSAGE = {
   etentionLimit: '日志保留条数',
   DNSQuery: 'DNS 查询',
   confirm: '确定',
+  panelSessionUnavailable: '请从策星打开面板以连接本机内核。',
   backendConnecting: '正在连接...',
   backendUnreachable: '连接失败',
   diagnosisUnauthorized: '密码不对，后端拒绝了这次请求',
