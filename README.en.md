@@ -13,7 +13,7 @@
 
 Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
 
-Pair it with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) to run the core and this dashboard as native system services that start at boot and need no desktop client.
+Used daily with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) (desktop/gateway) and [Cexing](https://github.com/Starfie1d1272/Cexing) (HarmonyOS).
 
 <p align="center">
   <img src="readme/overview-en.webp" width="100%" alt="Traffic charts and the 3D globe on the Overview page">
@@ -61,8 +61,13 @@ pnpm dev
 
 Run `pnpm build` for the full dashboard or `pnpm build:no-fonts` for the smaller package. Both write to `dist/`.
 
-## Credits
+## Origin and scope
 
-This independently maintained fork of [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) keeps the original name and design. Thanks to Zephyruso and all contributors.
+Based on [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) (archived in November 2026), this repository is now independently maintained and released for Mihomo and Mihomo Smart, keeping the original name and design. Thanks to Zephyruso and all contributors.
+
+- Supports [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo) only; the sing-box and dae backends are not included.
+- Before migrating from the original project or another dashboard, switch `external-ui-url` as described in the [deployment guide](docs/deployment.md#配置面板下载地址) (Chinese).
+- Also publishes the `dist-cdn-fonts.zip` archive and `gh-pages-cdn-fonts` branch in the same layout as the original project for existing router plugins and dashboard aggregators.
+- Please report issues and ideas to [this repository](https://github.com/Starfie1d1272/zashboard/issues); the archived upstream no longer accepts reports.
 
 [MIT license](LICENSE) · [Changelog](CHANGELOG.md)

@@ -13,7 +13,7 @@
 
 Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
 
-搭配 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) 可以把内核和本面板部署为系统原生服务，开机自启且无需常驻客户端。
+日常用于 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native)（桌面/网关）与 [Cexing](https://github.com/Starfie1d1272/Cexing)（HarmonyOS）。
 
 <p align="center">
   <img src="readme/overview-zh.webp" width="100%" alt="独立概览页中的实时流量与 3D 地球">
@@ -27,7 +27,7 @@ Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [
 
 ## 快速开始
 
-从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`，或按[开发指南](docs/development.md)从源码构建。若尚无正式版本，可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 最近一次成功构建中下载 `dashboard`，解压后取出 `dist.zip`。
+从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`（内置字体）或 `dist-no-fonts.zip`（使用本机字体），或按[开发指南](docs/development.md)从源码构建。开发版可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 最近一次成功构建中下载 `dashboard` 产物。
 
 将 `dist/` 中的文件放入 Mihomo 配置目录下的 `ui/`，确认路径为 `ui/index.html`。在已有配置中设置以下两项，保留原有的控制器地址和密钥。
 
@@ -47,8 +47,13 @@ external-ui: ui
 - **概览**　查看实时流量、连接拓扑与 3D 地球，按需调整卡片顺序和可见性。
 - **外观**　切换主题、字体和布局。支持 PWA，可在支持的浏览器中添加到主屏幕。
 
-## 项目来源
+## 项目来源与维护范围
 
-这是 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard) 的独立维护分支，沿用原项目的名称与设计，专注于 Mihomo 和 Smart。感谢 Zephyruso 和所有贡献者。
+本仓库基于已归档的 [Zephyruso/zashboard](https://github.com/Zephyruso/zashboard)（2026 年 11 月归档），现独立维护并发布，沿用原项目名称与设计。感谢 Zephyruso 和所有贡献者。
+
+- 仅支持 [Mihomo](https://github.com/MetaCubeX/mihomo) 与 [Mihomo Smart](https://github.com/vernesong/mihomo)，不再包含 sing-box、dae 等后端。
+- 从原版或其他面板迁移前，请按[部署与更新](docs/deployment.md#配置面板下载地址)切换面板下载地址。
+- 同时发布与原版同构的 `dist-cdn-fonts.zip` 和 `gh-pages-cdn-fonts` 分支，供已接入原版的插件和面板聚合项目迁移使用。
+- 反馈与建议请提交到[本仓库 Issues](https://github.com/Starfie1d1272/zashboard/issues)，归档的原仓库不再接受问题。
 
 [MIT 许可证](LICENSE) · [更新记录](CHANGELOG.md)

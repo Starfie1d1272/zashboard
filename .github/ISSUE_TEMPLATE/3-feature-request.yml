@@ -1,11 +1,12 @@
 name: Feature Request
 description: Suggest an idea for this project
 title: '[Feature]: '
+labels: ['enhancement']
 body:
   - type: markdown
     attributes:
       value: |
-        Describe the task you want to accomplish and what gets in the way today.
+        This project supports Mihomo and Mihomo Smart only. Describe the task you want to accomplish and what gets in the way today.
 
   - type: textarea
     id: feature-description

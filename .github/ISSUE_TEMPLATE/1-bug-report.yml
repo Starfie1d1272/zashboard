@@ -1,18 +1,28 @@
 name: Bug Report
 description: Create a report to help us improve
 title: '[Bug]: '
+labels: ['bug']
 body:
   - type: markdown
     attributes:
       value: |
-        Include your Mihomo or Smart version, steps to reproduce, and what happened. Remove secrets from screenshots and logs.
+        Before filing, make sure you are using Mihomo or Mihomo Smart. This project does not support sing-box or dae. Include steps to reproduce and what happened, and remove secrets from screenshots and logs.
 
   - type: input
     id: zashboard-version
     attributes:
       label: zashboard Version
-      description: The version of zashboard you are using (e.g., 3.30.0 or commit hash)
-      placeholder: 'e.g., 3.30.0'
+      description: The release version of zashboard you are using, or a commit hash for development builds
+      placeholder: 'e.g., 3.31.0'
+    validations:
+      required: true
+
+  - type: input
+    id: core-version
+    attributes:
+      label: Core & Version
+      description: Output of `mihomo -v`, and whether you use Mihomo stable or Mihomo Smart
+      placeholder: 'e.g., Mihomo Smart v1.19.15'
     validations:
       required: true
 
@@ -21,7 +31,7 @@ body:
     attributes:
       label: System Information
       description: Your operating system and version
-      placeholder: 'e.g., Windows 10, macOS Catalina 10.15.7, Ubuntu 20.04'
+      placeholder: 'e.g., Windows 11, macOS 15, Ubuntu 24.04'
     validations:
       required: true
 
@@ -29,8 +39,8 @@ body:
     id: zashboard-usage
     attributes:
       label: zashboard Usage
-      description: How you are using zashboard (e.g., mihomo cli, openwrt plugin like Nikki, Docker)
-      placeholder: 'e.g., mihomo cli, openwrt plugin like Nikki, Docker'
+      description: How you are deploying zashboard
+      placeholder: 'e.g., Mihomo external-ui, Mihomo Native, OpenWrt plugin like Nikki, Docker'
     validations:
       required: true
 
@@ -39,7 +49,7 @@ body:
     attributes:
       label: Browser Information
       description: Your browser and version
-      placeholder: 'e.g., Chrome 91.0, Firefox 89.0, Safari 14.1'
+      placeholder: 'e.g., Chrome 131, Firefox 133, Safari 18'
     validations:
       required: true
 

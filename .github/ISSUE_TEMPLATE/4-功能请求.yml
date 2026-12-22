@@ -1,11 +1,12 @@
 name: 功能请求
 description: 为这个项目提出一个想法
 title: '[Feature]: '
+labels: ['enhancement']
 body:
   - type: markdown
     attributes:
       value: |
-        请说明你想完成的操作，以及目前遇到的困难。
+        本项目仅支持 Mihomo 与 Mihomo Smart。请说明你想完成的操作，以及目前遇到的困难。
 
   - type: textarea
     id: feature-description

@@ -1,1 +1,8 @@
 blank_issues_enabled: false
+contact_links:
+  - name: 部署与更新 / Deployment & updates
+    url: https://github.com/Starfie1d1272/zashboard/blob/main/docs/deployment.md
+    about: 安装、迁移与面板下载地址 / Installation, migration and dashboard URL
+  - name: 连接参数 / Connection options
+    url: https://github.com/Starfie1d1272/zashboard/blob/main/docs/configuration.md
+    about: 控制器地址、密钥与 URL 参数 / Controller address, secret and URL parameters
