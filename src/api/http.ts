@@ -28,8 +28,6 @@ export const hostBackend: Backend | undefined = secret
       password: '',
       uuid: 'ohos-local',
       label: '本机内核',
-      disableUpgradeCore: true,
-      disableTunMode: true,
     })
   : undefined
 

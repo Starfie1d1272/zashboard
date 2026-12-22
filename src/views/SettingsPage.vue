@@ -251,7 +251,7 @@ import OverviewSettings from '@/components/settings/overview/OverviewSettings.vu
 import ProxiesSettings from '@/components/settings/proxies/ProxiesSettings.vue'
 import SettingsCustomizationDialog from '@/components/settings/SettingsCustomizationDialog.vue'
 import SettingsSearch from '@/components/settings/SettingsSearch.vue'
-import type { ReachabilityStatus } from '@/composables/use-backend-reachability'
+import type { ReachabilityStatus } from '@/assembly/version'
 import NavMenu, { type NavMenuItem } from '@/components/common/NavMenu.vue'
 import { usePaddingForViews } from '@/composables/use-padding-for-views'
 import { settingsPaneTransition } from '@/helper/page-transition'

@@ -8,7 +8,7 @@ import {
   serializeShortcutEvent,
 } from '@/helper/keyboard'
 import { isSidebarCollapsed, keyboardShortcuts, manageHiddenGroup } from '@/store/settings'
-import { activeBackend, switchActiveBackend } from '@/store/setup'
+import { activeBackend } from '@/store/setup'
 import { computed, onMounted, onUnmounted } from 'vue'
 import { useRouter } from 'vue-router'
 
@@ -80,20 +80,6 @@ export const useKeyboard = () => {
     if (action === KEYBOARD_SHORTCUT_ACTION.TOGGLE_MANAGE_HIDDEN_GROUP) {
       event.preventDefault()
       manageHiddenGroup.value = !manageHiddenGroup.value
-      return
-    }
-
-    if (
-      action === KEYBOARD_SHORTCUT_ACTION.BACKEND_PREVIOUS ||
-      action === KEYBOARD_SHORTCUT_ACTION.BACKEND_NEXT
-    ) {
-      if (!activeBackend.value) {
-        return
-      }
-
-      event.preventDefault()
-      const direction = action === KEYBOARD_SHORTCUT_ACTION.BACKEND_NEXT ? 1 : -1
-      switchActiveBackend(direction)
       return
     }
 

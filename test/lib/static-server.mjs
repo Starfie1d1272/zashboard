@@ -1,14 +1,14 @@
-// 伺服 dist 的静态服务器。zashboard 走 hash 路由,所以任何未知路径都回 index.html 即可。
-import { createReadStream, existsSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
-import { extname, join, normalize } from 'node:path'
+import { createReadStream, statSync } from 'node:fs'
+import { extname, resolve, sep } from 'node:path'
 
 const MIME = {
   '.css': 'text/css',
   '.html': 'text/html; charset=utf-8',
   '.ico': 'image/x-icon',
+  '.jpg': 'image/jpeg',
   '.js': 'text/javascript',
   '.json': 'application/json',
+  '.md': 'text/plain; charset=utf-8',
   '.png': 'image/png',
   '.svg': 'image/svg+xml',
   '.ttf': 'font/ttf',
@@ -18,33 +18,21 @@ const MIME = {
   '.woff2': 'font/woff2',
 }
 
-export const serveDirectory = (root, port = 0) => {
-  const server = createServer((req, res) => {
-    const requested = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
-    // 挡住 ../ 逃逸:normalize 之后必须还在 root 里
-    const candidate = normalize(join(root, requested))
-    const file =
-      candidate.startsWith(root) && existsSync(candidate) && statSync(candidate).isFile()
-        ? candidate
-        : join(root, 'index.html')
+export const servePanel = (root, prefix) => (pathname, res) => {
+  let file
+  try {
+    const requested = decodeURIComponent(pathname.slice(prefix.length)) || 'index.html'
+    file = resolve(root, requested)
+  } catch {
+    res.writeHead(400)
+    return res.end()
+  }
 
-    res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' })
-    createReadStream(file).pipe(res)
-  })
+  if (!file.startsWith(root + sep) || !statSync(file, { throwIfNoEntry: false })?.isFile()) {
+    res.writeHead(404)
+    return res.end()
+  }
 
-  return new Promise((resolve) => {
-    server.listen(port, '127.0.0.1', () => {
-      const actualPort = server.address().port
-
-      resolve({
-        url: `http://127.0.0.1:${actualPort}`,
-        port: actualPort,
-        close: () =>
-          new Promise((done) => {
-            server.closeAllConnections?.()
-            server.close(done)
-          }),
-      })
-    })
-  })
+  res.writeHead(200, { 'content-type': MIME[extname(file)] ?? 'application/octet-stream' })
+  createReadStream(file).pipe(res)
 }

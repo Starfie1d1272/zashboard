@@ -42,21 +42,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
     icon: ServerIcon,
     items: [
       {
-        key: `${SETTINGS_MENU_KEY.backend}.backendSwitch`,
-        label: 'backend',
-        section: 'settingsSectionCurrentBackend',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.upgradeCore`,
-        label: 'upgradeCore',
-        section: 'settingsSectionCoreOperations',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.restartCore`,
-        label: 'restartCore',
-        section: 'settingsSectionCoreOperations',
-      },
-      {
         key: `${SETTINGS_MENU_KEY.backend}.flushDNSCache`,
         label: 'flushDNSCache',
         section: 'settingsSectionCoreOperations',
@@ -77,37 +62,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         section: 'settingsSectionDiagnostics',
         keywords: ['dns'],
       },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.ports`,
-        label: 'ports',
-        section: 'settingsSectionNetworkListening',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.tunMode`,
-        label: 'tunMode',
-        section: 'settingsSectionNetworkListening',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.tunStack`,
-        label: 'tunStack',
-        section: 'settingsSectionNetworkListening',
-        keywords: ['tun', 'stack', 'gvisor', 'system', 'mixed', 'mips'],
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.allowLan`,
-        label: 'allowLan',
-        section: 'settingsSectionNetworkListening',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.checkCoreUpgrade`,
-        label: 'checkCoreUpgrade',
-        section: 'settingsSectionCoreUpdates',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.backend}.autoUpgradeCore`,
-        label: 'autoUpgradeCore',
-        section: 'settingsSectionCoreUpdates',
-      },
     ],
   },
   {
@@ -121,10 +75,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         label: 'actions',
         section: 'settingsSectionApplication',
         searchEntries: [
-          {
-            anchorKey: `${SETTINGS_MENU_KEY.general}.zashboardSettings.actions.upgradeDashboard`,
-            label: 'upgradeDashboard',
-          },
           {
             anchorKey: `${SETTINGS_MENU_KEY.general}.zashboardSettings.actions`,
             label: 'dashboardSettings',
@@ -180,11 +130,6 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
       {
         key: `${SETTINGS_MENU_KEY.general}.zashboardSettings.language`,
         label: 'language',
-        section: 'settingsSectionApplication',
-      },
-      {
-        key: `${SETTINGS_MENU_KEY.general}.zashboardSettings.autoUpgradeDashboard`,
-        label: 'autoUpgradeDashboard',
         section: 'settingsSectionApplication',
       },
       {

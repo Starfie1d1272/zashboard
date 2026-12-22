@@ -21,7 +21,6 @@ const { values } = parseArgs({
     groups: { type: 'string', default: '60' },
     nodes: { type: 'string', default: '30' },
     conns: { type: 'string', default: '300' },
-    url: { type: 'string' },
     headful: { type: 'boolean', default: false },
   },
 })
@@ -43,7 +42,6 @@ const harness = await startHarness({
   groups,
   nodes: Number(values.nodes),
   connections: Number(values.conns),
-  appUrl: values.url,
   headless: !values.headful,
 })
 

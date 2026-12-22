@@ -9,8 +9,6 @@ export type Backend = {
   password: string
   uuid: string
   label?: string
-  disableUpgradeCore?: boolean
-  disableTunMode?: boolean
 }
 
 export type Config = {

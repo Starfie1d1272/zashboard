@@ -4,13 +4,9 @@ import './store/conn-history'
 import { computed, onMounted, ref, type Ref, watch } from 'vue'
 import { RouterView } from 'vue-router'
 import BackendConnectionError from './components/common/BackendConnectionError.vue'
-import BackendSwitchToast from './components/common/BackendSwitchToast.vue'
-import BackendManager from './components/settings/backend/BackendManager.vue'
-import UpgradeCoreModal from './components/settings/backend/UpgradeCoreModal.vue'
 import { useAppearanceVars } from './composables/use-appearance-vars'
 import { useOverscrollLock } from './composables/use-overscroll-lock'
 import { useThemeColor } from './composables/use-theme-color'
-import { showUpgradeCoreModal } from '@/helper/backend-actions'
 import ConfirmDialogHost from './components/common/ConfirmDialogHost.vue'
 import { useKeyboard } from './composables/use-keyboard'
 import { EMOJIS, FONTS } from './constant'
@@ -22,10 +18,8 @@ import {
 } from './helper/auto-import-settings'
 import { backgroundImage } from './helper/indexeddb'
 import { initNotification } from './helper/notification'
-import { getBackendFromUrl } from './helper/utils'
 import { emoji, font, theme } from './store/settings'
-import { backendList, setActiveBackend } from './store/setup'
-import type { Backend } from './types'
+import { activeBackend } from './store/setup'
 
 const app = ref<HTMLElement>()
 const toast = ref<HTMLElement>()
@@ -70,33 +64,6 @@ watch(
   },
 )
 
-const isSameBackend = (b1: Omit<Backend, 'uuid' | 'type'>, b2: Omit<Backend, 'uuid' | 'type'>) => {
-  return (
-    b1.host === b2.host &&
-    b1.port === b2.port &&
-    b1.password === b2.password &&
-    b1.protocol === b2.protocol &&
-    b1.secondaryPath === b2.secondaryPath &&
-    b1.disableUpgradeCore === b2.disableUpgradeCore &&
-    b1.disableTunMode === b2.disableTunMode
-  )
-}
-
-const autoSwitchToURLBackendIfExists = () => {
-  const backend = getBackendFromUrl()
-
-  if (backend) {
-    for (const b of backendList.value) {
-      if (isSameBackend(b, backend)) {
-        setActiveBackend(b.uuid)
-        return
-      }
-    }
-  }
-}
-
-autoSwitchToURLBackendIfExists()
-
 onMounted(async () => {
   if (autoImportSettings.value) {
     await importSettingsFromUrl()
@@ -130,11 +97,8 @@ useKeyboard()
       aria-hidden="true"
       class="status-bar-tint"
     />
-    <RouterView />
-    <BackendSwitchToast />
+    <RouterView v-if="activeBackend" />
     <BackendConnectionError />
-    <BackendManager />
-    <UpgradeCoreModal v-model="showUpgradeCoreModal" />
     <ConfirmDialogHost />
     <div
       ref="toast"

@@ -3,7 +3,7 @@
  *
  * 单独跑:
  *   node test/mock-server.mjs --groups 150 --nodes 60 --conns 300 --port 9999
- * 然后把面板指到 http://127.0.0.1:9999 即可(密码留空)。
+ * 可直接请求该地址检查模拟 API。
  *
  * 也被 test/bench.mjs 与 test/verify.mjs 当模块用。
  */
@@ -127,6 +127,7 @@ export const createMockServer = async ({
   nodes = 60,
   connections = 300,
   providers: providerCount = 4,
+  panel,
 } = {}) => {
   const fixture = buildFixture({ groups, nodes, connections, providers: providerCount })
   const { proxies, providers, nodeNames, activeConnections } = fixture
@@ -184,6 +185,8 @@ export const createMockServer = async ({
 
   const server = createServer(async (req, res) => {
     const { pathname } = new URL(req.url, 'http://localhost')
+
+    if (panel && pathname.startsWith(panel.prefix)) return panel.serve(pathname, res)
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS)
