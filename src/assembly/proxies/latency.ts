@@ -58,15 +58,12 @@ const getNameForNotification = (name: string, url: string) => {
   return name
 }
 
-export const proxyLatencyTest = async (
-  proxyName: string,
-  url = speedtestUrlWithDefault.value,
-  timeout = speedtestTimeout.value,
-) => {
+export const proxyLatencyTest = async (proxyName: string, groupName?: string) => {
+  const url = getTestUrl(groupName)
   try {
-    const delay = await latencyTestForSingle(proxyName, url, timeout)
+    const delay = await latencyTestForSingle(proxyName, url, speedtestTimeout.value)
     await fetchProxies().catch(() => {})
-    if (isValidDelay(delay)) setHistory(proxyName, delay)
+    if (isValidDelay(delay)) setHistory(proxyName, delay, groupName)
   } catch (error) {
     notifyRequestError(error)
   }
@@ -75,7 +72,8 @@ export const proxyLatencyTest = async (
 const setHistory = (proxyName: string, delay: number, groupName?: string) => {
   const history = getHistoryByName(proxyName, groupName)
 
-  history?.push({
+  if (!history || history.at(-1)?.delay === delay) return
+  history.push({
     time: new Date().toISOString(),
     delay,
   })

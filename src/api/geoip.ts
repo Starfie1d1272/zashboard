@@ -1,7 +1,7 @@
 import { IP_INFO_API } from '@/constant'
 import { IPInfoAPI } from '@/store/settings'
-import axios from 'axios'
 import * as ipaddr from 'ipaddr.js'
+import { fetchOverviewProbe } from './overview-probes'
 
 export interface IPInfo {
   ip: string
@@ -189,7 +189,7 @@ const publicIPProviders: Record<IP_INFO_API, string> = {
 export const getPublicIPInfo = async (api: IP_INFO_API): Promise<IPInfo> => {
   const service = publicIPProviders[api]
   if (!service) throw new Error('Unsupported public IP service')
-  const { data } = await axios.get<IPInfo>(`/ohos/probes/ip/${service}`, { timeout: 5000 })
+  const data = await fetchOverviewProbe<IPInfo>('ip', service)
   if (!ipaddr.isValid(data.ip)) throw new Error('Invalid public IP')
   return data
 }

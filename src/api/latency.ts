@@ -1,12 +1,10 @@
-import axios from 'axios'
+import { fetchOverviewProbe } from './overview-probes'
 
 type Site = 'baidu' | 'cloudflare' | 'github' | 'youtube'
 
 const probeSite = async (site: Site) => {
   try {
-    const { data } = await axios.get<{ delay: number }>(`/ohos/probes/latency/${site}`, {
-      timeout: 5000,
-    })
+    const data = await fetchOverviewProbe<{ delay: number }>('latency', site)
     return Number.isFinite(data.delay) && data.delay > 0 ? data.delay : 0
   } catch {
     return 0

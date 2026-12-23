@@ -52,7 +52,7 @@ import {
   scrollNodeIntoViewKey,
 } from '@/helper/proxies-scroll'
 import { proxyLatencyTest } from '@/assembly/proxies'
-import { getIPv6ByName, getTestUrl, proxyMap } from '@/assembly/proxies'
+import { getIPv6ByName, proxyMap } from '@/assembly/proxies'
 import { IPv6test, proxyCardSize, proxySortType, truncateProxyName } from '@/store/settings'
 import { computed, inject, nextTick, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
@@ -105,7 +105,7 @@ const handlerLatencyTest = async () => {
 
   isLatencyTesting.value = true
   try {
-    await proxyLatencyTest(props.name, getTestUrl(props.groupName))
+    await proxyLatencyTest(props.name, props.groupName)
     isLatencyTesting.value = false
   } catch {
     isLatencyTesting.value = false
