@@ -217,6 +217,12 @@ const zhTW: LANG_MESSAGE = {
   testFailed: '測速超時',
   testFinishedTip: '{name}\n{number}/{total} 測試完成',
   testFinishedResultTip: '{name}\n測試完成: {success} 成功，{failed} 超時',
+  controllerRequestTimeout: '測速逾時',
+  controllerRequestUnauthorized: '核心授權已失效，請重新開啟面板',
+  controllerRequestMissing: '核心介面或目標無法使用',
+  controllerRequestInvalid: '核心拒絕了這次請求',
+  controllerRequestServer: '核心無法完成這次請求',
+  controllerRequestDisconnected: '無法連接核心，請重新開啟面板',
   testFailedTip: '{name}\n測速超時',
   updateFinishedTip: '{number} 更新完成',
 

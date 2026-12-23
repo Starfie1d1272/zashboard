@@ -137,6 +137,30 @@ axios.interceptors.request.use((config) => {
   config.signal = requests.signal
   return config
 })
-axios.interceptors.response.use(undefined, () =>
-  Promise.reject(new Error('Controller request failed; reopen panel if disconnected')),
-)
+export type ControllerFailure =
+  'unauthorized' | 'timeout' | 'missing' | 'invalid' | 'network' | 'server'
+
+export class ControllerRequestError extends Error {
+  constructor(readonly kind: ControllerFailure) {
+    super(kind)
+  }
+}
+
+axios.interceptors.response.use(undefined, (error: unknown) => {
+  let kind: ControllerFailure = 'network'
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status
+    if (status === 401 || status === 403) kind = 'unauthorized'
+    else if (
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT' ||
+      status === 408 ||
+      status === 504
+    )
+      kind = 'timeout'
+    else if (status === 404) kind = 'missing'
+    else if (status === 400 || status === 422) kind = 'invalid'
+    else if (status !== undefined) kind = 'server'
+  }
+  return Promise.reject(new ControllerRequestError(kind))
+})

@@ -1,8 +1,21 @@
+import { ControllerRequestError } from '@/api/http'
 import { showNotification } from './notification'
 
 export const getRequestErrorMessage = (error?: unknown): string => {
-  void error
-  return 'Controller request failed; reopen panel if disconnected'
+  switch (error instanceof ControllerRequestError ? error.kind : undefined) {
+    case 'timeout':
+      return 'controllerRequestTimeout'
+    case 'unauthorized':
+      return 'controllerRequestUnauthorized'
+    case 'missing':
+      return 'controllerRequestMissing'
+    case 'invalid':
+      return 'controllerRequestInvalid'
+    case 'server':
+      return 'controllerRequestServer'
+    default:
+      return 'controllerRequestDisconnected'
+  }
 }
 
 export const notifyRequestError = (error?: unknown, key?: string) => {

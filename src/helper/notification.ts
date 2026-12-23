@@ -162,7 +162,7 @@ const setAlert = (
 
   const contentDiv = document.createElement('div')
   contentDiv.className = 'app-toast__content'
-  contentDiv.innerHTML = t(content, params)
+  contentDiv.textContent = t(content, params)
 
   const closeButton = document.createElement('button')
   closeButton.type = 'button'
