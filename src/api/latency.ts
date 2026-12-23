@@ -1,37 +1,19 @@
-const getLatencyFromUrlAPI = (url: string) => {
-  return new Promise<number>((resolve) => {
-    const startTime = performance.now()
-    const img = document.createElement('img')
-    img.src = url + '?_=' + new Date().getTime()
-    img.style.display = 'none'
-    img.onload = () => {
-      const endTime = performance.now()
-      img.remove()
+import axios from 'axios'
 
-      resolve(endTime - startTime)
-    }
-    img.onerror = () => {
-      img.remove()
+type Site = 'baidu' | 'cloudflare' | 'github' | 'youtube'
 
-      resolve(0)
-    }
-
-    document.body.appendChild(img)
-  })
+const probeSite = async (site: Site) => {
+  try {
+    const { data } = await axios.get<{ delay: number }>(`/ohos/probes/latency/${site}`, {
+      timeout: 5000,
+    })
+    return Number.isFinite(data.delay) && data.delay > 0 ? data.delay : 0
+  } catch {
+    return 0
+  }
 }
 
-export const getCloudflareLatencyAPI = () => {
-  return getLatencyFromUrlAPI('https://www.cloudflare.com/favicon.ico')
-}
-
-export const getYouTubeLatencyAPI = () => {
-  return getLatencyFromUrlAPI('https://yt3.ggpht.com/favicon.ico')
-}
-
-export const getGithubLatencyAPI = () => {
-  return getLatencyFromUrlAPI('https://github.githubassets.com/favicon.ico')
-}
-
-export const getBaiduLatencyAPI = () => {
-  return getLatencyFromUrlAPI('https://apps.bdimg.com/favicon.ico')
-}
+export const getCloudflareLatencyAPI = () => probeSite('cloudflare')
+export const getYouTubeLatencyAPI = () => probeSite('youtube')
+export const getGithubLatencyAPI = () => probeSite('github')
+export const getBaiduLatencyAPI = () => probeSite('baidu')

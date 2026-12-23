@@ -67,7 +67,7 @@ import { BoltIcon } from '@heroicons/vue/24/outline'
 import { computed, onMounted, ref } from 'vue'
 import LatencyChart from './LatencyChart.vue'
 
-const ROUNDS = 10
+const ROUNDS = 3
 
 const targets = [
   { name: 'Baidu', ref: baiduLatency, api: getBaiduLatencyAPI },
