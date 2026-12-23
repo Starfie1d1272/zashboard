@@ -222,6 +222,12 @@ const ru: LANG_MESSAGE = {
   testFailed: 'Тест задержки таймаут',
   testFinishedTip: '{name}\n{number}/{total} Тест завершен',
   testFinishedResultTip: '{name}\nТест завершен: {success} Успешно, {failed} Таймаут',
+  controllerRequestTimeout: 'Время ожидания истекло',
+  controllerRequestUnauthorized: 'Авторизация истекла. Откройте панель заново',
+  controllerRequestMissing: 'Цель или интерфейс контроллера недоступны',
+  controllerRequestInvalid: 'Контроллер отклонил запрос',
+  controllerRequestServer: 'Контроллер не смог выполнить запрос',
+  controllerRequestDisconnected: 'Контроллер недоступен. Откройте панель заново',
   testFailedTip: '{name}\nТест задержки таймаут',
   updateFinishedTip: '{number} Обновление завершено',
 

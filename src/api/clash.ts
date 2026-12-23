@@ -36,6 +36,7 @@ export const fetchProxyLatencyAPI = (proxyName: string, url: string, timeout: nu
       url,
       timeout,
     },
+    timeout: timeout + 1000,
   })
 }
 
@@ -52,6 +53,7 @@ export const fetchProxyProviderLatencyAPI = (
         url,
         timeout,
       },
+      timeout: timeout + 1000,
     },
   )
 }
@@ -61,7 +63,9 @@ export const fetchProxyGroupLatencyAPI = (proxyName: string, url: string, timeou
     params: {
       url,
       timeout,
+      'keep-fixed': true,
     },
+    timeout: timeout + 2000,
   })
 }
 

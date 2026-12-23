@@ -9,7 +9,6 @@ import pLimit from 'p-limit'
 import { fetchProxies } from './actions'
 import {
   getHistoryByName,
-  getLatencyByName,
   getNowProxyNodeName,
   getProviderNameByProxy,
   getTestUrl,
@@ -30,6 +29,9 @@ const testNodeLatency = (proxyName: string, url: string, timeout: number) => {
   return driver.proxies.testNode(proxyName, url, timeout)
 }
 
+const boundedTimeout = (ms: number) =>
+  Number.isFinite(ms) && ms > 0 ? Math.max(250, Math.min(30_000, Math.round(ms))) : 5000
+
 const latencyTestForSingle = async (proxyName: string, url: string, timeout: number) => {
   const now = getNowProxyNodeName(proxyName)
 
@@ -41,7 +43,11 @@ const latencyTestForSingle = async (proxyName: string, url: string, timeout: num
     }
   }
 
-  return await testNodeLatency(independentLatencyTest.value ? proxyName : now, url, timeout)
+  return await testNodeLatency(
+    independentLatencyTest.value ? proxyName : now,
+    url,
+    boundedTimeout(timeout),
+  )
 }
 
 const getNameForNotification = (name: string, url: string) => {
@@ -58,28 +64,25 @@ export const proxyLatencyTest = async (
   timeout = speedtestTimeout.value,
 ) => {
   try {
-    await latencyTestForSingle(proxyName, url, timeout)
-  } catch {
-    showNotification({
-      content: 'testFailedTip',
-      params: {
-        name: getNameForNotification(proxyName, url),
-      },
-      type: 'alert-error',
-    })
-  } finally {
-    await fetchProxies()
+    const delay = await latencyTestForSingle(proxyName, url, timeout)
+    await fetchProxies().catch(() => {})
+    if (isValidDelay(delay)) setHistory(proxyName, delay)
+  } catch (error) {
+    notifyRequestError(error)
   }
 }
 
 const setHistory = (proxyName: string, delay: number, groupName?: string) => {
   const history = getHistoryByName(proxyName, groupName)
 
-  history.push({
+  history?.push({
     time: new Date().toISOString(),
     delay,
   })
 }
+
+const isValidDelay = (delay: number | undefined): delay is number =>
+  typeof delay === 'number' && Number.isFinite(delay) && delay > NOT_CONNECTED
 
 const TIP_KEY = 'testLatencyOneByOneWithTip'
 const limiter = pLimit(5)
@@ -92,22 +95,16 @@ const testLatencyOneByOneWithTip = async (
 ) => {
   const total = nodes.length
   let testDone = 0
-  let testFailed = 0
+  const results = new Map<string, number>()
 
   await Promise.allSettled(
     nodes.map((name) =>
       limiter(async () => {
         try {
-          const delay = await latencyTestForSingle(
-            name,
-            url,
-            Math.min(2000, speedtestTimeout.value),
-          )
-
-          setHistory(name, delay, groupName)
+          const delay = await latencyTestForSingle(name, url, speedtestTimeout.value)
+          results.set(name, isValidDelay(delay) ? delay : NOT_CONNECTED)
         } catch {
-          testFailed++
-          setHistory(name, NOT_CONNECTED, groupName)
+          results.set(name, NOT_CONNECTED)
         } finally {
           testDone++
           showNotification({
@@ -127,6 +124,8 @@ const testLatencyOneByOneWithTip = async (
   )
 
   await fetchProxies().catch(() => {})
+  for (const [name, delay] of results) setHistory(name, delay, groupName)
+  const testFailed = [...results.values()].filter((delay) => !isValidDelay(delay)).length
 
   showNotification({
     content: 'testFinishedResultTip',
@@ -144,6 +143,7 @@ const testLatencyOneByOneWithTip = async (
 
 export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
   const proxyNode = proxyMap.value[proxyGroupName]
+  if (!proxyNode) return
   const all = (proxyNode.all ?? []).filter(isLatencyTestable)
   const url = getTestUrl(proxyGroupName)
 
@@ -153,13 +153,10 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
       proxyNode.type.toLowerCase() as PROXY_TYPE,
     )
   ) {
-    if (proxyNode.fixed) {
-      driver.proxies.clearFixed(proxyGroupName).catch(() => {})
-    }
     return testLatencyOneByOneWithTip(proxyGroupName, all, url, proxyGroupName)
   }
 
-  const timeout = Math.max(5000, speedtestTimeout.value)
+  const timeout = boundedTimeout(speedtestTimeout.value)
 
   if (IPv6test.value) {
     try {
@@ -178,18 +175,22 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
       })
     }
   }
+  let results: Record<string, number>
   try {
-    await driver.proxies.testGroup(proxyGroupName, url, timeout)
+    results = await driver.proxies.testGroup(proxyGroupName, url, timeout)
   } catch (e) {
     notifyRequestError(e)
     return
-  } finally {
-    await fetchProxies()
   }
 
+  await fetchProxies().catch(() => {})
+  for (const name of all) {
+    const delay = Object.hasOwn(results, name) ? results[name] : undefined
+    setHistory(name, isValidDelay(delay) ? delay : NOT_CONNECTED, proxyGroupName)
+  }
   const total = all.length
   const testFailed = all.filter(
-    (name) => getLatencyByName(name, proxyGroupName) === NOT_CONNECTED,
+    (name) => !Object.hasOwn(results, name) || !isValidDelay(results[name]),
   ).length
 
   showNotification({
