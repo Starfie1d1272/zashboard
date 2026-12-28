@@ -108,7 +108,34 @@ const verifyProviderChecks = async () => {
       ),
     `请求 ${manualRequests.length}/${manualNodes.length}，峰值并发 ${harness.mock.providerChecks.peak}`,
   )
-  await providerPage.clickSelector(providerCard(bulkProvider.name) + ' button.btn-circle')
+  const bulkButton = providerCard(bulkProvider.name) + ' button.btn-circle'
+  const initialTarget = await providerPage.evaluate(`(() => {
+    const button = document.querySelector(${JSON.stringify(bulkButton)})
+    if (!button) return 'missing'
+    const rect = button.getBoundingClientRect()
+    const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2)
+    return button.contains(hit) ? 'button' : hit?.closest('[data-toast-type]') ? 'toast' : hit?.tagName ?? 'outside viewport'
+  })()`)
+  console.log(
+    `  bulk pointer target before waiting: ${initialTarget}; previous requests: ${manualRequests.length}`,
+  )
+  await providerPage.evaluate(
+    `document.querySelector(${JSON.stringify(bulkButton)})?.scrollIntoView({ block: 'center' })`,
+  )
+  // The preceding result toast can cover the second card's button. Wait for
+  // the actual pointer target instead of clicking through the overlay.
+  const bulkClickable = await waitFor(
+    () =>
+      providerPage.evaluate(`(() => {
+      const button = document.querySelector(${JSON.stringify(bulkButton)})
+      if (!button) return false
+      const rect = button.getBoundingClientRect()
+      return button.contains(document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2))
+    })()`),
+    { timeout: 6000, interval: 100 },
+  )
+  if (bulkClickable === null) throw new Error('Bulk provider button never became clickable')
+  await providerPage.clickSelector(bulkButton)
   const bulkFinished = await waitFor(
     async () =>
       harness.mock.providerChecks.requests.length > manualRequests.length &&
@@ -123,6 +150,7 @@ const verifyProviderChecks = async () => {
       harness.mock.providerChecks.requests.length === manualRequests.length + 1 &&
       harness.mock.providerChecks.requests.at(-1)?.provider === bulkProvider.name &&
       !harness.mock.providerChecks.requests.at(-1)?.node,
+    JSON.stringify(harness.mock.providerChecks.requests.slice(manualRequests.length)),
   )
   await providerPage.close()
   await harness.setMockControl({ captureProviderChecks: false })
