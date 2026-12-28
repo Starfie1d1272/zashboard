@@ -1,10 +1,19 @@
-import { hasCore } from '@/assembly/backend'
 import { useStorage } from '@/composables/use-storage'
 import { NOT_CONNECTED, PROXY_TYPE, TEST_URL } from '@/constant'
 import { groupTestUrls, independentLatencyTest, speedtestUrl } from '@/store/settings'
-import type { Proxy, ProxyProvider } from '@/types'
+import { activeBackend } from '@/store/setup'
+import type { History, Proxy, ProxyProvider } from '@/types'
 import { last } from 'lodash'
-import { computed, effectScope, ref, toValue, type ComputedRef, type MaybeRefOrGetter } from 'vue'
+import {
+  computed,
+  effectScope,
+  ref,
+  shallowReactive,
+  toValue,
+  watch,
+  type ComputedRef,
+  type MaybeRefOrGetter,
+} from 'vue'
 
 export const proxyGroupList = ref<string[]>([])
 export const proxyMap = ref<Record<string, Proxy>>({})
@@ -34,28 +43,43 @@ export const getTestUrl = (groupName?: string) => {
   return proxyNode?.testUrl || speedtestUrlWithDefault.value
 }
 
-export const getLatencyFromHistory = (history?: Proxy['history']) => {
-  return last(history)?.delay ?? NOT_CONNECTED
-}
-
 const DEFAULT_TEST_URL_BUCKET = ''
+const EMPTY_HISTORY: History = []
 
 const latencyMapCache = new Map<string, ComputedRef<LatencyMap>>()
+// Explicit dashboard tests have known targets even when this controller reports
+// only target-less history. Keep the latest separate from controller evidence.
+const dashboardSamples = shallowReactive(new Map<string, History[number]>())
+watch(activeBackend, () => dashboardSamples.clear(), { flush: 'sync' })
 
-const readHistory = (proxyName: string, testUrl: string) => {
-  const proxyNode = proxyMap.value[proxyName]
+const testKey = (proxy: string, url: string) => JSON.stringify([proxy, url])
 
-  if (testUrl !== DEFAULT_TEST_URL_BUCKET) {
-    if (!proxyNode) {
-      return undefined
-    }
-
-    if (proxyNode.extra) {
-      return proxyNode.extra[testUrl]?.history
-    }
+export const recordLatencySample = (proxy: string, url: string, delay: number) => {
+  const key = testKey(proxy, url)
+  // Refresh insertion order so changing a selected test URL cannot grow unbounded.
+  dashboardSamples.delete(key)
+  dashboardSamples.set(key, { time: new Date().toISOString(), delay })
+  if (dashboardSamples.size > 10_000) {
+    const oldest = dashboardSamples.keys().next().value
+    if (oldest !== undefined) dashboardSamples.delete(oldest)
   }
+}
 
-  return proxyMap.value[getNowProxyNodeName(proxyName)]?.history
+const readHistory = (name: string, bucket: string) => {
+  const proxy = bucket ? name : getNowProxyNodeName(name)
+  const node = proxyMap.value[proxy]
+  if (!node) return { history: EMPTY_HISTORY, sample: undefined }
+
+  // A target-less result is "general" evidence, never a substitute for a
+  // requested service URL. An absent bucket is not a failed probe either.
+  const history = (bucket ? node.extra?.[bucket]?.history : node.history) ?? EMPTY_HISTORY
+  const measured = dashboardSamples.get(testKey(proxy, bucket || speedtestUrlWithDefault.value))
+  const reportedAt = Date.parse(last(history)?.time ?? '')
+  const sample =
+    measured && (!Number.isFinite(reportedAt) || Date.parse(measured.time) > reportedAt)
+      ? measured
+      : undefined
+  return { history, sample }
 }
 
 const latencyScope = effectScope(true)
@@ -69,7 +93,8 @@ const getLatencyMap = (testUrl: string) => {
         const result: LatencyMap = new Map()
 
         for (const name of Object.keys(proxyMap.value)) {
-          result.set(name, getLatencyFromHistory(readHistory(name, testUrl)))
+          const { history, sample } = readHistory(name, testUrl)
+          result.set(name, (sample ?? last(history))?.delay ?? NOT_CONNECTED)
         }
 
         return result
@@ -82,7 +107,7 @@ const getLatencyMap = (testUrl: string) => {
 }
 
 const getTestUrlBucket = (groupName?: string) => {
-  if (groupName && independentLatencyTest.value && hasCore.value) {
+  if (groupName && independentLatencyTest.value) {
     return getTestUrl(groupName)
   }
 
@@ -96,34 +121,9 @@ export const getLatencyByName = (proxyName: string, groupName?: string) => {
   return getLatencyMap(getTestUrlBucket(groupName)).value.get(proxyName) ?? NOT_CONNECTED
 }
 
-export const getHistoryByName = (proxyName: string, groupName?: string) => {
-  if (groupName && independentLatencyTest.value && hasCore.value) {
-    const proxyNode = proxyMap.value[proxyName]
-    const url = getTestUrl(groupName)
-
-    if (!proxyNode) {
-      return []
-    }
-
-    if (!proxyNode?.extra) {
-      const nowNode = proxyMap.value[getNowProxyNodeName(proxyName)]
-
-      return nowNode?.history
-    }
-
-    if (!proxyNode.extra?.[url]) {
-      proxyNode.extra[url] = {
-        history: [],
-        alive: true,
-      }
-    }
-
-    return proxyNode?.extra?.[url]?.history
-  }
-
-  const nowNode = proxyMap.value[getNowProxyNodeName(proxyName)]
-
-  return nowNode?.history
+export const getHistoryByName = (name: string, groupName?: string): History => {
+  const { history, sample } = readHistory(name, getTestUrlBucket(groupName))
+  return sample ? [...history, sample] : history
 }
 
 export const getIPv6ByName = (proxyName: string) => {
