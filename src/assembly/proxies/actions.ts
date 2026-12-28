@@ -142,8 +142,6 @@ export const clearProxyGroupFixed = async (name: string) => {
 
 export const updateProxyProvider = (name: string) => driver.proxies.updateProvider(name)
 
-export const proxyProviderHealthCheck = (name: string) => driver.proxies.healthCheckProvider(name)
-
 export const fetchSmartWeights = () => driver.proxies.fetchSmartWeights()
 
 export const flushSmartGroupWeights = () => driver.proxies.flushSmartWeights()

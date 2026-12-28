@@ -23,6 +23,7 @@ const { values } = parseArgs({
     conns: { type: 'string', default: '300' },
     url: { type: 'string' },
     headful: { type: 'boolean', default: false },
+    'provider-only': { type: 'boolean', default: false },
   },
 })
 
@@ -40,12 +41,101 @@ const section = (title) => console.log(`\n${title}`)
 const SELECTOR_GROUP = 'Group-003'
 
 const harness = await startHarness({
-  groups,
-  nodes: Number(values.nodes),
-  connections: Number(values.conns),
+  groups: values['provider-only'] ? 8 : groups,
+  nodes: values['provider-only'] ? 28 : Number(values.nodes),
+  connections: values['provider-only'] ? 4 : Number(values.conns),
   appUrl: values.url,
   headless: !values.headful,
 })
+
+const verifyProviderChecks = async () => {
+  section('提供商手动测速')
+  const manualProvider = harness.mock.providers['provider-0']
+  const bulkProvider = harness.mock.providers['provider-1']
+  const manualNodes = manualProvider.proxies.map((node) => node.name)
+  const manualTarget = 'https://manual-test.invalid/generate_204'
+  manualProvider.testUrl = ''
+  bulkProvider.testUrl = 'https://configured.invalid/robots.txt'
+  for (const node of manualProvider.proxies) node.history = []
+  await harness.setMockControl({
+    stableLatency: true,
+    latencyDelayMs: 100,
+    latencyValue: 777,
+    captureProviderChecks: true,
+    providerFailure: manualNodes[0],
+  })
+  const providerPage = await harness.openProxiesPage({
+    settings: { 'config/speedtest-url': manualTarget, 'config/speedtest-timeout': '5000' },
+  })
+  await providerPage.waitForCards(1, 10000)
+  await providerPage.clickSelector('[role=tab][data-value="proxyProvider"]')
+  const providerCard = (name) => '[data-proxy-page-item="' + name + '"]'
+  await waitFor(() =>
+    providerPage.evaluate(
+      "Boolean(document.querySelector('" + providerCard(manualProvider.name) + "'))",
+    ),
+  )
+  await providerPage.clickSelector(providerCard(manualProvider.name) + ' button.btn-circle')
+  const manualFinished = await waitFor(
+    async () => {
+      const requests = harness.mock.providerChecks.requests
+      return (
+        requests.length === manualNodes.length &&
+        harness.mock.providerChecks.active === 0 &&
+        (await providerPage.evaluate(
+          `Boolean(document.querySelector('[data-toast-type="warning"]')?.textContent?.includes('provider-0')) && document.querySelector(${JSON.stringify(providerCard(manualProvider.name))})?.textContent?.includes(${JSON.stringify(manualNodes.length - 1 + '/' + manualNodes.length)})`,
+        ))
+      )
+    },
+    { timeout: 15000, interval: 100 },
+  )
+  const manualRequests = [...harness.mock.providerChecks.requests]
+  check(
+    '关闭自动测速的提供商：点击后逐节点使用指定URL/超时，真实混合结果',
+    manualFinished !== null &&
+      manualRequests.length === manualNodes.length &&
+      manualRequests.every(
+        (request) =>
+          request.provider === manualProvider.name &&
+          manualNodes.includes(request.node) &&
+          request.url === manualTarget &&
+          request.timeout === '5000',
+      ) &&
+      new Set(manualRequests.map((request) => request.node)).size === manualNodes.length &&
+      harness.mock.providerChecks.peak <= 5 &&
+      manualProvider.proxies.every(
+        (node, index) => node.history.at(-1)?.delay === (index ? 777 : 0),
+      ),
+    `请求 ${manualRequests.length}/${manualNodes.length}，峰值并发 ${harness.mock.providerChecks.peak}`,
+  )
+  await providerPage.clickSelector(providerCard(bulkProvider.name) + ' button.btn-circle')
+  const bulkFinished = await waitFor(
+    async () =>
+      harness.mock.providerChecks.requests.length > manualRequests.length &&
+      (await providerPage.evaluate(
+        `!document.querySelector(${JSON.stringify(providerCard(bulkProvider.name))})?.querySelector('.loading-spinner')`,
+      )),
+    { timeout: 5000, interval: 100 },
+  )
+  check(
+    '已有测速地址的提供商：保留原 bulk 请求，不额外逐节点测速',
+    bulkFinished !== null &&
+      harness.mock.providerChecks.requests.length === manualRequests.length + 1 &&
+      harness.mock.providerChecks.requests.at(-1)?.provider === bulkProvider.name &&
+      !harness.mock.providerChecks.requests.at(-1)?.node,
+  )
+  await providerPage.close()
+  await harness.setMockControl({ captureProviderChecks: false })
+}
+
+if (values['provider-only']) {
+  try {
+    await verifyProviderChecks()
+  } finally {
+    await harness.close()
+  }
+  process.exit(results.every((result) => result.ok) ? 0 : 1)
+}
 
 try {
   section('虚拟滚动')
@@ -293,6 +383,8 @@ try {
   )
 
   await corePage.close()
+
+  await verifyProviderChecks()
 
   section('自动滚动规则')
 

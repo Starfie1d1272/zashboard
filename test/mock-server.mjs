@@ -138,6 +138,7 @@ export const createMockServer = async ({
    */
   const control = { stableLatency: false, latencyDelayMs: 0, latencyValue: 999 }
   let fetchCount = 0
+  const providerChecks = { requests: [], active: 0, peak: 0 }
 
   const configs = {
     port: 7890,
@@ -183,7 +184,7 @@ export const createMockServer = async ({
     })
 
   const server = createServer(async (req, res) => {
-    const { pathname } = new URL(req.url, 'http://localhost')
+    const { pathname, searchParams } = new URL(req.url, 'http://localhost')
 
     if (req.method === 'OPTIONS') {
       res.writeHead(204, CORS)
@@ -214,6 +215,49 @@ export const createMockServer = async ({
     if (pathname === '/providers/proxies') return json(res, { providers })
     if (pathname === '/providers/rules') return json(res, { providers: {} })
     if (pathname === '/rules') return json(res, { rules: [] })
+
+    // Model Mihomo's provider bulk 204 and explicit per-node health-check.
+    // Opt-in so the existing general latency fixtures keep their prior behavior.
+    const providerCheck = pathname.match(
+      /^\/providers\/proxies\/([^/]+)(?:\/([^/]+))?\/healthcheck$/,
+    )
+    if (control.captureProviderChecks && providerCheck) {
+      const name = decodeURIComponent(providerCheck[1])
+      const node = providerCheck[2] && decodeURIComponent(providerCheck[2])
+      const provider = providers[name]
+      providerChecks.requests.push({
+        provider: name,
+        node,
+        url: searchParams.get('url'),
+        timeout: searchParams.get('timeout'),
+      })
+      if (!node) {
+        // An unconfigured bulk target acknowledges but does not run a probe.
+        if (provider.testUrl) {
+          for (const proxy of provider.proxies) {
+            proxy.history = [{ time: new Date().toISOString(), delay: control.latencyValue }]
+          }
+        }
+        res.writeHead(204, CORS)
+        return res.end()
+      }
+
+      const proxy = provider.proxies.find((item) => item.name === node)
+      providerChecks.active++
+      providerChecks.peak = Math.max(providerChecks.peak, providerChecks.active)
+      return setTimeout(() => {
+        providerChecks.active--
+        const failed = node === control.providerFailure
+        proxy.history = [
+          { time: new Date().toISOString(), delay: failed ? 0 : control.latencyValue },
+        ]
+        if (failed) {
+          res.writeHead(503, { ...CORS, 'content-type': 'application/json' })
+          return res.end(JSON.stringify({ message: 'An error occurred in the delay test' }))
+        }
+        return json(res, { delay: control.latencyValue })
+      }, control.latencyDelayMs)
+    }
 
     // 单节点测速会更新内核里的 history,随后页面重新 GET /proxies 才能看到排序变化。
     // mock 也保留这个语义,否则只能测到请求成功,覆盖不到「测速后重排」这条真实链路。
@@ -305,6 +349,7 @@ export const createMockServer = async ({
 
   return {
     ...fixture,
+    providerChecks,
     url: `http://127.0.0.1:${actualPort}`,
     port: actualPort,
     close: () =>

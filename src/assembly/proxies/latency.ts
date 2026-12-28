@@ -13,8 +13,10 @@ import {
   getProviderNameByProxy,
   getTestUrl,
   isLatencyTestable,
+  isProxyLatencyTestable,
   proxyGroupList,
   proxyMap,
+  proxyProviederList,
   recordLatencySample,
   speedtestUrlWithDefault,
 } from './state'
@@ -46,8 +48,8 @@ const latencyErrorKey = (error: unknown, group = false) => {
 const isNodeProbeFailure = (key: string) =>
   key === 'latencyNodeUnavailable' || key === 'latencyNodeTimeout'
 
-const testNodeLatency = (proxyName: string, url: string, timeout: number) => {
-  const providerName = getProviderNameByProxy(proxyName)
+const testNodeLatency = (proxyName: string, url: string, timeout: number, provider?: string) => {
+  const providerName = provider ?? getProviderNameByProxy(proxyName)
 
   if (providerName) {
     return driver.proxies.testProviderNode(providerName, proxyName, url, timeout)
@@ -66,24 +68,31 @@ const controllerGuard = () => {
 const probeNode = (name: string) =>
   independentLatencyTest.value ? name : getNowProxyNodeName(name)
 
+// The global latency cache is keyed by node name, so don't overwrite a
+// differently owned same-name node with an explicitly scoped provider result.
+const recordNodeLatency = (name: string, url: string, delay: number, provider?: string) => {
+  if (!provider || getProviderNameByProxy(name) === provider) recordLatencySample(name, url, delay)
+}
+
 const latencyTestForSingle = async (
   name: string,
   url: string,
   timeout: number,
   isCurrent: () => boolean,
+  provider?: string,
 ) => {
   if (IPv6test.value) {
     try {
-      const delay = await testNodeLatency(name, IPV6_TEST_URL, 2000)
-      if (isCurrent() && isDelay(delay)) recordLatencySample(name, IPV6_TEST_URL, delay)
+      const delay = await testNodeLatency(name, IPV6_TEST_URL, 2000, provider)
+      if (isCurrent() && isDelay(delay)) recordNodeLatency(name, IPV6_TEST_URL, delay, provider)
     } catch (error) {
       if (isCurrent() && isNodeProbeFailure(latencyErrorKey(error))) {
-        recordLatencySample(name, IPV6_TEST_URL, NOT_CONNECTED)
+        recordNodeLatency(name, IPV6_TEST_URL, NOT_CONNECTED, provider)
       }
     }
   }
 
-  if (isCurrent()) return testNodeLatency(name, url, timeout)
+  if (isCurrent()) return testNodeLatency(name, url, timeout, provider)
 }
 
 const isDelay = (delay: unknown): delay is number =>
@@ -146,8 +155,10 @@ const testLatencyOneByOneWithTip = async (
   tipName: string,
   nodes: string[],
   url = speedtestUrlWithDefault.value,
+  provider?: string,
 ) => {
   const total = nodes.length
+  const timeout = provider ? speedtestTimeout.value : Math.min(2000, speedtestTimeout.value)
   let testDone = 0
   let success = 0
   let failed = 0
@@ -158,17 +169,12 @@ const testLatencyOneByOneWithTip = async (
     nodes.map((proxyName) =>
       limiter(async () => {
         if (!isCurrent()) return
-        const name = probeNode(proxyName)
+        const name = provider ? proxyName : probeNode(proxyName)
         try {
-          const delay = await latencyTestForSingle(
-            name,
-            url,
-            Math.min(2000, speedtestTimeout.value),
-            isCurrent,
-          )
+          const delay = await latencyTestForSingle(name, url, timeout, isCurrent, provider)
 
           if (!isCurrent() || !isDelay(delay)) return
-          recordLatencySample(name, url, delay)
+          recordNodeLatency(name, url, delay, provider)
           if (delay > NOT_CONNECTED) success++
           else failed++
         } catch (error) {
@@ -176,7 +182,7 @@ const testLatencyOneByOneWithTip = async (
           const key = latencyErrorKey(error)
           if (isNodeProbeFailure(key)) {
             failed++
-            recordLatencySample(name, url, NOT_CONNECTED)
+            recordNodeLatency(name, url, NOT_CONNECTED, provider)
           } else {
             requestError ??= key
           }
@@ -206,10 +212,37 @@ const testLatencyOneByOneWithTip = async (
     return
   }
   if (requestError) {
-    showNotification({ content: requestError, key: TIP_KEY + tipName, type: 'alert-error' })
-    return
+    showNotification({
+      content: requestError,
+      key: TIP_KEY + tipName + (provider ? ':error' : ''),
+      type: 'alert-error',
+    })
+    if (!provider) return
   }
   showTestResult(tipName, url, total, success, failed)
+}
+
+// A disabled provider health-check has no test target. Its bulk endpoint can
+// acknowledge without measuring anything, so explicitly test its own members
+// only when the user requests a manual probe.
+export const proxyProviderLatencyTest = async (providerName: string) => {
+  const provider = proxyProviederList.value.find((item) => item.name === providerName)
+  if (!provider) return
+
+  if (provider.testUrl?.trim()) {
+    const isCurrent = controllerGuard()
+    await driver.proxies.healthCheckProvider(providerName)
+    if (isCurrent()) await fetchProxies()
+    return
+  }
+
+  const nodes = provider.proxies.filter(isProxyLatencyTestable).map((node) => node.name)
+  return testLatencyOneByOneWithTip(
+    providerName,
+    nodes,
+    speedtestUrlWithDefault.value,
+    providerName,
+  )
 }
 
 export const proxyGroupLatencyTest = async (proxyGroupName: string) => {

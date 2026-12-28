@@ -31,6 +31,7 @@ jobs:
           pnpm build:no-fonts
           cp LICENSE dist/
           zip -qr dist-no-fonts.zip dist
+          timeout 60s pnpm test:verify --provider-only
           pnpm build:cdn-fonts
           cp LICENSE dist/
           zip -qr dist-cdn-fonts.zip dist
