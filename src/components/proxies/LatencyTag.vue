@@ -4,6 +4,7 @@
       'latency-tag bg-base-100 h-5 w-10 rounded-xl text-xs select-none md:hover:shadow-sm',
       color,
     ]"
+    :aria-label="t(evidenceLabel)"
     @mouseenter="handlerHistoryTip"
   >
     <Transition name="latency-state">
@@ -12,9 +13,15 @@
         class="latency-state loading loading-dots loading-xs text-base-content/80"
       ></span>
       <BoltIcon
-        v-else-if="state === 'empty'"
+        v-else-if="state === 'unknown'"
         class="latency-state text-base-content h-3 w-3"
       />
+      <span
+        v-else-if="state === 'failed' || (state === 'stale' && latency === NOT_CONNECTED)"
+        class="latency-state"
+        aria-hidden="true"
+        >×</span
+      >
       <div
         v-else
         ref="latencyRef"
@@ -30,28 +37,30 @@
 import { NOT_CONNECTED } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import { useTooltip } from '@/composables/use-tooltip'
-import { getHistoryByName, getLatencyByName } from '@/assembly/proxies'
+import { classifyLatency, getHistoryByName, useLatencyClock } from '@/assembly/proxies'
 import { BoltIcon } from '@heroicons/vue/24/outline'
 import { CountUp } from 'countup.js'
 import dayjs from 'dayjs'
 import { computed, onUnmounted, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const { showTip } = useTooltip()
+const { t } = useI18n()
 const handlerHistoryTip = (e: Event) => {
-  const history = getHistoryByName(props.name ?? '', props.groupName)
-
-  if (!history.length) return
-
   const historyList = document.createElement('div')
-
   historyList.classList.add('flex', 'flex-col', 'gap-1')
-  for (const item of history) {
+  const label = document.createElement('div')
+  label.textContent = t(evidenceLabel.value)
+  historyList.append(label)
+  for (const item of history.value) {
     const itemDiv = document.createElement('div')
     const time = document.createElement('div')
     const latency = document.createElement('div')
 
-    time.textContent = dayjs(item.time).format('YYYY-MM-DD HH:mm:ss')
-    latency.textContent = item.delay + 'ms'
+    time.textContent = dayjs(item.time).isValid()
+      ? dayjs(item.time).format('YYYY-MM-DD HH:mm:ss')
+      : '—'
+    latency.textContent = item.delay === NOT_CONNECTED ? t('testFailed') : item.delay + 'ms'
     latency.className = getColorForLatency(item.delay)
 
     itemDiv.classList.add('flex', 'items-center', 'gap-2')
@@ -72,7 +81,9 @@ const props = defineProps<{
   groupName?: string
 }>()
 const latencyRef = ref<HTMLElement | null>(null)
-const latency = computed(() => getLatencyByName(props.name ?? '', props.groupName))
+const history = computed(() => getHistoryByName(props.name ?? '', props.groupName))
+const now = useLatencyClock()
+const latency = computed(() => history.value.at(-1)?.delay ?? NOT_CONNECTED)
 let countUp: CountUp | null = null
 let shownLatency = latency.value
 
@@ -115,16 +126,20 @@ onUnmounted(() => {
   countUp = null
 })
 
-const color = computed(() => {
-  return getColorForLatency(latency.value)
+const state = computed(() =>
+  props.loading ? 'loading' : classifyLatency(history.value.at(-1), now.value),
+)
+const evidenceLabel = computed(() => {
+  if (state.value === 'loading') return 'actionRunningLatency'
+  if (state.value === 'unknown') return 'latencyNotMeasured'
+  if (state.value === 'failed') return 'testFailed'
+  if (state.value === 'stale') return 'latencySampleStale'
+  return 'latencyLastSample'
 })
-
-type LatencyState = 'loading' | 'empty' | 'value'
-
-const state = computed<LatencyState>(() => {
-  if (props.loading) return 'loading'
-  if (latency.value === NOT_CONNECTED || !latency.value) return 'empty'
-  return 'value'
+const color = computed(() => {
+  if (state.value === 'stale') return 'text-base-content/50'
+  if (state.value === 'failed') return 'text-error'
+  return getColorForLatency(latency.value)
 })
 </script>
 

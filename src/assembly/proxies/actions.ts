@@ -1,29 +1,24 @@
 import { activeConnections, connectionAccessor, disconnectById } from '@/assembly/connections'
 import { driver } from '@/assembly/driver'
-import { GLOBAL, IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE } from '@/constant'
+import { GLOBAL, PROXY_TYPE } from '@/constant'
+import { showNotification } from '@/helper/notification'
 import { notifyRequestError } from '@/helper/request-error'
 import { beginProxySelection } from '@/store/proxy-operation-history'
-import { automaticDisconnection, iconReflectList, IPv6test } from '@/store/settings'
+import { automaticDisconnection, iconReflectList } from '@/store/settings'
+import { activeBackend } from '@/store/setup'
 
 import type { Proxy } from '@/types'
-import { last } from 'lodash'
 import { initSmartWeights } from './smart'
-import { IPv6Map, proxyGroupList, proxyMap, proxyProviederList } from './state'
+import { proxyGroupList, proxyMap, proxyProviederList } from './state'
 
-const getIPv6FromExtra = (proxy: Proxy) => {
-  const ipv6History = proxy.extra?.[IPV6_TEST_URL]?.history
-
-  return (last(ipv6History)?.delay ?? NOT_CONNECTED) > NOT_CONNECTED
-}
-
-let fetchTime = 0
+let fetchSequence = 0
 
 export const fetchProxies = async (observe?: (proxies: Record<string, Proxy>) => void) => {
-  const requestId = ++fetchTime
-
+  const request = ++fetchSequence
+  const backend = activeBackend.value
   const { proxies, providers } = await driver.proxies.fetch()
 
-  if (fetchTime !== requestId) {
+  if (request !== fetchSequence || activeBackend.value !== backend) {
     return
   }
 
@@ -72,9 +67,6 @@ export const fetchProxies = async (observe?: (proxies: Record<string, Proxy>) =>
     if (iconReflect) {
       proxyMap.value[name].icon = iconReflect.icon
     }
-    if (IPv6test.value && getIPv6FromExtra(proxy)) {
-      IPv6Map.value[name] = true
-    }
 
     if (proxy.type.toLowerCase() === PROXY_TYPE.Smart) {
       includesSmartGroup = true
@@ -114,6 +106,25 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
     operation?.settle(false, e)
     if (operation?.sameBackend()) refresh()
     notifyRequestError(e)
+  }
+}
+
+export const clearProxyGroupFixed = async (name: string) => {
+  const backend = activeBackend.value
+  if (!proxyMap.value[name]?.fixed) return
+  try {
+    await driver.proxies.clearFixed(name)
+    if (activeBackend.value !== backend) return
+    try {
+      await fetchProxies()
+      if (activeBackend.value !== backend || (proxyMap.value[name] && !proxyMap.value[name].fixed))
+        return
+    } catch {
+      if (activeBackend.value !== backend) return
+    }
+    showNotification({ content: 'unpinUnconfirmed' })
+  } catch (error) {
+    if (activeBackend.value === backend) notifyRequestError(error)
   }
 }
 

@@ -63,12 +63,12 @@
           </span>
         </template>
       </template>
-      <template v-if="showLatency && latency !== NOT_CONNECTED">
+      <template v-if="showLatency && evidence.state === 'value'">
         <span
           :class="latencyColor"
           class="proxy-chain-latency"
         >
-          {{ latency }}
+          {{ evidence.delay }}
         </span>
       </template>
     </div>
@@ -76,13 +76,13 @@
 </template>
 
 <script setup lang="ts">
-import { NOT_CONNECTED } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import {
-  getLatencyByName,
+  getLatencyEvidence,
   getNowProxyNodeName,
   getProxyGroupChains,
   proxyMap,
+  useLatencyClock,
 } from '@/assembly/proxies'
 import { ChevronRightIcon } from '@heroicons/vue/24/outline'
 import { computed, ref } from 'vue'
@@ -115,8 +115,9 @@ const emit = defineEmits<{
 const pathRef = ref<HTMLDivElement>()
 const proxyChains = computed(() => getProxyGroupChains(props.proxy))
 const proxyNode = computed(() => proxyMap.value[props.proxy])
-const latency = computed(() => getLatencyByName(props.proxy, props.proxy))
-const latencyColor = computed(() => getColorForLatency(Number(latency.value)))
+const now = useLatencyClock()
+const evidence = computed(() => getLatencyEvidence(props.proxy, props.proxy, now.value))
+const latencyColor = computed(() => getColorForLatency(evidence.value.delay))
 
 const handleWheel = (event: WheelEvent) => {
   if (!pathRef.value) return
