@@ -1,3 +1,4 @@
+import { takeRecorderPairLink } from '@/assembly/runtime-history-recorder'
 import { ROUTE_NAME } from '@/constant'
 import { resolvePageTransition } from '@/helper/page-transition'
 import { getLabelFromBackend } from '@/helper/utils'
@@ -42,6 +43,11 @@ const childrenRouter = [
     component: () => import('@/views/SettingsPage.vue'),
   },
 ]
+
+// Read the launch grant before the hash router normalizes its fragment.
+takeRecorderPairLink()
+window.addEventListener('popstate', takeRecorderPairLink, { capture: true })
+window.addEventListener('hashchange', takeRecorderPairLink)
 
 const router = createRouter({
   history: createWebHashHistory(import.meta.env.BASE_URL),

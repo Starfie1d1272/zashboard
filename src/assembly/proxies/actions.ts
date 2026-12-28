@@ -79,6 +79,7 @@ export const fetchProxies = async (observe?: (proxies: Record<string, Proxy>) =>
 }
 
 export const handlerProxySelect = async (proxyGroupName: string, proxyName: string) => {
+  const backend = activeBackend.value
   let operation: ReturnType<typeof beginProxySelection>
   const refresh = () =>
     fetchProxies((proxies) => operation?.observe(proxies[proxyGroupName])).catch(() => {})
@@ -91,9 +92,11 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       if (proxyGroup.now === proxyName) return
     }
 
+    if (backend !== activeBackend.value) return
     operation = beginProxySelection(proxyMap.value[proxyGroupName], proxyName)
     await driver.proxies.select(proxyGroupName, proxyName)
     operation?.settle(true)
+    if (backend !== activeBackend.value) return
     proxyMap.value[proxyGroupName].now = proxyName
 
     if (automaticDisconnection.value) {
@@ -104,6 +107,7 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
     refresh()
   } catch (e) {
     operation?.settle(false, e)
+    if (activeBackend.value !== backend) return
     if (operation?.sameBackend()) refresh()
     notifyRequestError(e)
   }
@@ -111,12 +115,15 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
 
 export const clearProxyGroupFixed = async (name: string) => {
   const backend = activeBackend.value
-  if (!proxyMap.value[name]?.fixed) return
+  const group = proxyMap.value[name]
+  if (!group?.fixed) return
+  const operation = beginProxySelection(group, group.fixed, 'unpin')
   try {
     await driver.proxies.clearFixed(name)
+    operation?.settle(true)
     if (activeBackend.value !== backend) return
     try {
-      await fetchProxies()
+      await fetchProxies((proxies) => operation?.observe(proxies[name]))
       if (activeBackend.value !== backend || (proxyMap.value[name] && !proxyMap.value[name].fixed))
         return
     } catch {
@@ -124,7 +131,12 @@ export const clearProxyGroupFixed = async (name: string) => {
     }
     showNotification({ content: 'unpinUnconfirmed' })
   } catch (error) {
-    if (activeBackend.value === backend) notifyRequestError(error)
+    operation?.settle(false, error)
+    if (activeBackend.value === backend) {
+      if (operation)
+        void fetchProxies((proxies) => operation.observe(proxies[name])).catch(() => {})
+      notifyRequestError(error)
+    }
   }
 }
 

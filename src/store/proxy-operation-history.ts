@@ -1,3 +1,9 @@
+import {
+  activeRecorder,
+  RecorderError,
+  sendRecorderReceipt,
+  type BrowserOperationReceipt,
+} from '@/assembly/runtime-history-recorder'
 import { useStorage } from '@/composables/use-storage'
 import type { Proxy } from '@/types'
 import axios from 'axios'
@@ -31,7 +37,7 @@ export type ProxyOperationEvent = {
   backendId: string
   bindingId: string
   source: 'dashboard'
-  action: 'select'
+  action: 'select' | 'unpin'
   group: string
   groupType: string
   before: ProxySelectionState
@@ -40,6 +46,10 @@ export type ProxyOperationEvent = {
   reason: SelectionReason
   observed: ProxySelectionState | null
   observedAt: string | null
+}
+
+type StoredEvent = ProxyOperationEvent & {
+  delivery?: { authority: string; acknowledged?: string }
 }
 
 const omitLabelCredentials = (label: string) =>
@@ -58,7 +68,7 @@ const selectionState = (proxy: Proxy): ProxySelectionState => ({
 
 type HistoryTotals = { count: number; bytes: number }
 const emptyTotals = (): HistoryTotals => ({ count: 0, bytes: 0 })
-const eventBytes = (event: ProxyOperationEvent) => encoder.encode(JSON.stringify(event)).length + 1
+const eventBytes = (event: StoredEvent) => encoder.encode(JSON.stringify(event)).length + 1
 
 let historyGeneration = 0
 let backendGeneration = 0
@@ -122,9 +132,11 @@ const openDatabase = () => {
 }
 
 type HistoryWrite =
-  | { kind: 'append' | 'update'; event: ProxyOperationEvent; recording: () => boolean }
+  | { kind: 'append' | 'update' | 'ack'; event: StoredEvent; recording: () => boolean }
   | { kind: 'prune' }
   | { kind: 'clear' }
+
+const receiptStamp = (event: StoredEvent) => event.outcome + ':' + (event.observedAt ?? '')
 
 const mutateHistory = async (write: HistoryWrite) => {
   const db = await openDatabase()
@@ -182,9 +194,28 @@ const mutateHistory = async (write: HistoryWrite) => {
       const existing = events.get(write.event.id)
       existing.onsuccess = () => {
         // Never resurrect a receipt deleted by retention or by another tab.
-        if (!existing.result || !write.recording()) return
-        stats.bytes += size - eventBytes(existing.result as ProxyOperationEvent)
-        events.put(write.event)
+        const previous = existing.result as StoredEvent | undefined
+        if (!previous || !write.recording()) return
+        if (
+          write.kind === 'ack' &&
+          (!previous.delivery ||
+            previous.delivery.authority !== write.event.delivery?.authority ||
+            receiptStamp(previous) !== receiptStamp(write.event))
+        )
+          return
+        const next =
+          write.kind === 'ack'
+            ? { ...previous, delivery: write.event.delivery }
+            : {
+                ...write.event,
+                delivery:
+                  write.event.delivery &&
+                  previous.delivery?.authority === write.event.delivery.authority
+                    ? previous.delivery
+                    : write.event.delivery,
+              }
+        stats.bytes += eventBytes(next) - eventBytes(previous)
+        events.put(next)
         prune()
       }
     }
@@ -204,7 +235,7 @@ const save = (write: HistoryWrite) =>
 // Clicking a node does not prove it was reached. Record intent at request start,
 // then refine the same receipt on a controller response and on a fresh read.
 // Storage failure must never delay or fail proxy operations.
-const beginSelection = (group: Proxy, requested: string) => {
+const beginOperation = (group: Proxy, requested: string, action: ProxyOperationEvent['action']) => {
   const id = backendId()
   const bindingId = proxyOperationHistoryBinding.value
   if (!proxyOperationHistoryEnabled.value || !id || !bindingId) return
@@ -215,14 +246,15 @@ const beginSelection = (group: Proxy, requested: string) => {
     id === backendId() &&
     bindingId === proxyOperationHistoryBinding.value
   const recording = () => proxyOperationHistoryEnabled.value && epoch === historyGeneration
-  let event: ProxyOperationEvent = {
+  const authority = activeRecorder.value?.authority
+  let event: StoredEvent = {
     schemaVersion: 1,
     id: uuid(),
     timestamp: new Date().toISOString(),
     backendId: id,
     bindingId,
     source: 'dashboard',
-    action: 'select',
+    action,
     group: omitLabelCredentials(group.name),
     groupType: ['selector', 'fallback', 'urltest', 'smart'].includes(group.type.toLowerCase())
       ? group.type.toLowerCase()
@@ -233,13 +265,19 @@ const beginSelection = (group: Proxy, requested: string) => {
     reason: 'awaiting-response',
     observed: null,
     observedAt: null,
+    ...(authority ? { delivery: { authority } } : {}),
   }
-  let queued = save({ kind: 'append', event, recording })
+  const queueDelivery = () => {
+    if (authority) scheduleRecorderReceipts()
+  }
+  let queued = save({ kind: 'append', event, recording }).then(queueDelivery)
   const update = (changes: Partial<ProxyOperationEvent>) => {
     if (!recording()) return
     event = { ...event, ...changes }
     const snapshot = event
-    queued = queued.then(() => save({ kind: 'update', event: snapshot, recording }))
+    queued = queued.then(() =>
+      save({ kind: 'update', event: snapshot, recording }).then(queueDelivery),
+    )
   }
   let settled = false
   return {
@@ -267,24 +305,28 @@ const beginSelection = (group: Proxy, requested: string) => {
   }
 }
 
-export const beginProxySelection = (group: Proxy, requested: string) => {
+export const beginProxySelection = (
+  group: Proxy,
+  requested: string,
+  action: ProxyOperationEvent['action'] = 'select',
+) => {
   try {
-    return beginSelection(group, requested)
+    return beginOperation(group, requested, action)
   } catch {
     proxyOperationHistoryError.value = true
   }
 }
 
-export const readProxyOperationHistory = async () => {
+const readStoredHistory = async (): Promise<StoredEvent[]> => {
   const epoch = backendGeneration
   const id = backendId()
   if (!id || !proxyOperationHistoryBinding.value) return []
   await mutateHistory({ kind: 'prune' })
   const db = await openDatabase()
-  const events = await new Promise<ProxyOperationEvent[]>((resolve, reject) => {
+  const events = await new Promise<StoredEvent[]>((resolve, reject) => {
     const tx = db.transaction(STORE, 'readonly')
     const request = tx.objectStore(STORE).index('backendId').getAll(id)
-    request.onsuccess = () => resolve(request.result as ProxyOperationEvent[])
+    request.onsuccess = () => resolve(request.result as StoredEvent[])
     request.onerror = () => reject(request.error)
   })
   return epoch === backendGeneration && id === backendId()
@@ -296,6 +338,96 @@ export const readProxyOperationHistory = async () => {
         }))
     : []
 }
+
+export const readProxyOperationHistory = async (): Promise<ProxyOperationEvent[]> =>
+  (await readStoredHistory()).map((stored) => {
+    const event = { ...stored }
+    delete event.delivery
+    return event
+  })
+
+let deliveryTimer: ReturnType<typeof setTimeout> | undefined
+let flushing = false
+const blockedReceipts = new Set<string>()
+let needsDelivery = false
+
+export const scheduleRecorderReceipts = () => {
+  if (!activeRecorder.value || !proxyOperationHistoryEnabled.value) return
+  if (flushing) {
+    needsDelivery = true
+    return
+  }
+  if (deliveryTimer) clearTimeout(deliveryTimer)
+  deliveryTimer = setTimeout(() => void flushRecorderReceipts(), 500)
+}
+
+const flushRecorderReceipts = async () => {
+  deliveryTimer = undefined
+  const recorder = activeRecorder.value
+  if (flushing || !recorder || !proxyOperationHistoryEnabled.value) return
+  const generation = historyGeneration
+  const isCurrent = () =>
+    proxyOperationHistoryEnabled.value &&
+    historyGeneration === generation &&
+    activeRecorder.value === recorder
+  flushing = true
+
+  try {
+    const pending = (await readStoredHistory()).filter(
+      (event) =>
+        event.bindingId === proxyOperationHistoryBinding.value &&
+        event.delivery?.authority === recorder.authority &&
+        event.delivery.acknowledged !== receiptStamp(event) &&
+        !blockedReceipts.has(event.id + ':' + receiptStamp(event)),
+    )
+    // Limit replay work per tick. Unacknowledged receipts stay in the bounded
+    // local store and are retried when the browser reconnects or opens history.
+    for (const event of pending.slice(0, 50)) {
+      if (!isCurrent()) return
+      const receipt: BrowserOperationReceipt = {
+        id: event.id,
+        at: event.timestamp,
+        action: event.action,
+        group: event.group,
+        requested: event.requested,
+        outcome: event.outcome,
+        before: event.before,
+        ...(event.observed ? { observed: event.observed } : {}),
+        ...(event.observedAt ? { observedAt: event.observedAt } : {}),
+      }
+      try {
+        await sendRecorderReceipt(recorder, receipt)
+      } catch (reason) {
+        if (reason instanceof RecorderError && reason.kind === 'receipt-rejected') {
+          if (blockedReceipts.size >= MAX_EVENTS) blockedReceipts.clear()
+          blockedReceipts.add(event.id + ':' + receiptStamp(event))
+          continue
+        }
+        throw reason
+      }
+      await mutateHistory({
+        kind: 'ack',
+        event: {
+          ...event,
+          delivery: { authority: recorder.authority, acknowledged: receiptStamp(event) },
+        },
+        recording: isCurrent,
+      })
+    }
+    if (pending.length > 50 && isCurrent()) needsDelivery = true
+  } catch {
+    // A Recorder outage must not block changing proxies or replace local history.
+  } finally {
+    flushing = false
+    if (needsDelivery) {
+      needsDelivery = false
+      scheduleRecorderReceipts()
+    }
+  }
+}
+
+watch([activeRecorder, proxyOperationHistoryEnabled], scheduleRecorderReceipts, { immediate: true })
+window.addEventListener('online', scheduleRecorderReceipts)
 
 export const clearProxyOperationHistory = () => {
   historyGeneration++
