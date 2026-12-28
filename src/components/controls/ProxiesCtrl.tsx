@@ -7,6 +7,7 @@ import {
   proxyProviederList,
   updateProxyProvider,
 } from '@/assembly/proxies'
+import { runtimeHistoryOpen } from '@/assembly/runtime-history-recorder'
 import { useCtrlsBar } from '@/composables/use-ctrls-bar'
 import { PROXY_SORT_TYPE, PROXY_TAB_TYPE, ROUTE_NAME, SETTINGS_MENU_KEY } from '@/constant'
 import { renderProxiesPageItems } from '@/helper/proxies'
@@ -46,7 +47,6 @@ import DialogWrapper from '../common/DialogWrapper.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
-import ProxyOperationHistory from '../proxies/ProxyOperationHistory.vue'
 
 export default defineComponent({
   name: 'ProxiesCtrl',
@@ -56,7 +56,6 @@ export default defineComponent({
     const isUpgrading = ref(false)
     const isAllLatencyTesting = ref(false)
     const settingsModel = ref(false)
-    const historyModel = ref(false)
     const { isLargeCtrlsBar } = useCtrlsBar()
     const handlerClickUpdateAllProviders = async () => {
       if (isUpgrading.value) return
@@ -329,7 +328,7 @@ export default defineComponent({
                 class="btn btn-block"
                 onClick={() => {
                   settingsModel.value = false
-                  historyModel.value = true
+                  runtimeHistoryOpen.value = true
                 }}
               >
                 {t('proxyOperationHistory')}
@@ -348,7 +347,6 @@ export default defineComponent({
               </button>
             </div>
           </DialogWrapper>
-          <ProxyOperationHistory v-model={historyModel.value} />
         </>
       )
 

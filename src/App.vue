@@ -3,6 +3,8 @@ import './assembly/session'
 import './store/conn-history'
 import { computed, onMounted, ref, type Ref, watch } from 'vue'
 import { RouterView } from 'vue-router'
+import { runtimeHistoryOpen } from './assembly/runtime-history-recorder'
+import ProxyOperationHistory from './components/proxies/ProxyOperationHistory.vue'
 import BackendConnectionError from './components/common/BackendConnectionError.vue'
 import BackendSwitchToast from './components/common/BackendSwitchToast.vue'
 import BackendManager from './components/settings/backend/BackendManager.vue'
@@ -137,6 +139,10 @@ useKeyboard()
     <BackendManager />
     <UpgradeCoreModal v-model="showUpgradeCoreModal" />
     <UpdateConfigModal v-model="showUpdateConfigModal" />
+    <ProxyOperationHistory
+      v-if="app"
+      v-model="runtimeHistoryOpen"
+    />
     <ConfirmDialogHost />
     <div
       ref="toast"
