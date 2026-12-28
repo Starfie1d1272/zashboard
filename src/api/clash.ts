@@ -53,6 +53,7 @@ export const fetchProxyProviderLatencyAPI = (
         url,
         timeout,
       },
+      timeout: Math.max(0, timeout) + 2000,
     },
   )
 }

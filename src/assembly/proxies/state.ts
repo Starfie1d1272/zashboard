@@ -155,11 +155,13 @@ export const hasSmartGroup = computed(() => {
 
 const untestableProxyTypes = new Set([PROXY_TYPE.Reject, PROXY_TYPE.RejectDrop, PROXY_TYPE.Block])
 
-export const isLatencyTestable = (name: string) => {
-  const type = proxyMap.value[name]?.type.toLowerCase() as PROXY_TYPE | undefined
+export const isProxyLatencyTestable = (proxy?: Proxy) => {
+  const type = proxy?.type.toLowerCase() as PROXY_TYPE | undefined
 
   return !type || !untestableProxyTypes.has(type)
 }
+
+export const isLatencyTestable = (name: string) => isProxyLatencyTestable(proxyMap.value[name])
 
 export const getProviderNameByProxy = (proxyName: string) => {
   const hinted = proxyMap.value[proxyName]?.['provider-name']

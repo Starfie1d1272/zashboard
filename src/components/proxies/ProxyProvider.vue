@@ -67,7 +67,7 @@
 </template>
 
 <script setup lang="ts">
-import { proxyProviderHealthCheck, updateProxyProvider } from '@/assembly/proxies'
+import { proxyProviderLatencyTest, updateProxyProvider } from '@/assembly/proxies'
 import { useBounceOnVisible } from '@/composables/use-bounce-on-visible'
 import { useRenderProxyList } from '@/composables/use-render-proxy-list'
 import { notifyRequestError } from '@/helper/request-error'
@@ -142,8 +142,7 @@ const healthCheckClickHandler = async () => {
 
   isHealthChecking.value = true
   try {
-    await proxyProviderHealthCheck(props.name)
-    await fetchProxies()
+    await proxyProviderLatencyTest(props.name)
   } catch (e) {
     notifyRequestError(e)
   } finally {
