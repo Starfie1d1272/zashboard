@@ -1,26 +1,14 @@
-import { useStorage } from '@/composables/use-storage'
-import { NOT_CONNECTED, PROXY_TYPE, TEST_URL } from '@/constant'
+import { IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE, TEST_URL } from '@/constant'
 import { groupTestUrls, independentLatencyTest, speedtestUrl } from '@/store/settings'
 import { activeBackend } from '@/store/setup'
 import type { History, Proxy, ProxyProvider } from '@/types'
+import { createSharedComposable, useTimestamp } from '@vueuse/core'
 import { last } from 'lodash'
-import {
-  computed,
-  effectScope,
-  ref,
-  shallowReactive,
-  toValue,
-  watch,
-  type ComputedRef,
-  type MaybeRefOrGetter,
-} from 'vue'
+import { computed, ref, shallowReactive, watch } from 'vue'
 
 export const proxyGroupList = ref<string[]>([])
 export const proxyMap = ref<Record<string, Proxy>>({})
-export const IPv6Map = useStorage<Record<string, boolean>>('cache/ipv6-map', {})
 export const proxyProviederList = ref<ProxyProvider[]>([])
-
-export type LatencyMap = Map<string, number>
 
 export const speedtestUrlWithDefault = computed(() => {
   return speedtestUrl.value || TEST_URL
@@ -46,7 +34,6 @@ export const getTestUrl = (groupName?: string) => {
 const DEFAULT_TEST_URL_BUCKET = ''
 const EMPTY_HISTORY: History = []
 
-const latencyMapCache = new Map<string, ComputedRef<LatencyMap>>()
 // Explicit dashboard tests have known targets even when this controller reports
 // only target-less history. Keep the latest separate from controller evidence.
 const dashboardSamples = shallowReactive(new Map<string, History[number]>())
@@ -82,30 +69,6 @@ const readHistory = (name: string, bucket: string) => {
   return { history, sample }
 }
 
-const latencyScope = effectScope(true)
-
-const getLatencyMap = (testUrl: string) => {
-  let latencyMap = latencyMapCache.get(testUrl)
-
-  if (!latencyMap) {
-    latencyMap = latencyScope.run(() =>
-      computed(() => {
-        const result: LatencyMap = new Map()
-
-        for (const name of Object.keys(proxyMap.value)) {
-          const { history, sample } = readHistory(name, testUrl)
-          result.set(name, (sample ?? last(history))?.delay ?? NOT_CONNECTED)
-        }
-
-        return result
-      }),
-    )!
-    latencyMapCache.set(testUrl, latencyMap)
-  }
-
-  return latencyMap
-}
-
 const getTestUrlBucket = (groupName?: string) => {
   if (groupName && independentLatencyTest.value) {
     return getTestUrl(groupName)
@@ -114,20 +77,34 @@ const getTestUrlBucket = (groupName?: string) => {
   return DEFAULT_TEST_URL_BUCKET
 }
 
-export const latencyMapOf = (groupName?: MaybeRefOrGetter<string | undefined>) =>
-  computed(() => getLatencyMap(getTestUrlBucket(toValue(groupName))).value)
-
-export const getLatencyByName = (proxyName: string, groupName?: string) => {
-  return getLatencyMap(getTestUrlBucket(groupName)).value.get(proxyName) ?? NOT_CONNECTED
-}
-
 export const getHistoryByName = (name: string, groupName?: string): History => {
   const { history, sample } = readHistory(name, getTestUrlBucket(groupName))
   return sample ? [...history, sample] : history
 }
 
-export const getIPv6ByName = (proxyName: string) => {
-  return IPv6Map.value[getNowProxyNodeName(proxyName)]
+const RECENT_SAMPLE_MS = 15 * 60_000
+export const useLatencyClock = createSharedComposable(() => useTimestamp({ interval: 60_000 }))
+export type LatencyEvidence = 'unknown' | 'failed' | 'stale' | 'value'
+
+export const classifyLatency = (
+  sample: History[number] | undefined,
+  now: number,
+): LatencyEvidence => {
+  if (!sample || !Number.isFinite(sample.delay) || sample.delay < NOT_CONNECTED) return 'unknown'
+  const at = Date.parse(sample.time)
+  if (!Number.isFinite(at) || now - at > RECENT_SAMPLE_MS) return 'stale'
+  return sample.delay === NOT_CONNECTED ? 'failed' : 'value'
+}
+
+export const getLatencyEvidence = (name: string, groupName: string | undefined, now: number) => {
+  const { history, sample } = readHistory(name, getTestUrlBucket(groupName))
+  const latest = sample ?? last(history)
+  return { state: classifyLatency(latest, now), delay: latest?.delay ?? NOT_CONNECTED }
+}
+
+export const getIPv6ByName = (proxyName: string, now: number) => {
+  const { history, sample } = readHistory(getNowProxyNodeName(proxyName), IPV6_TEST_URL)
+  return classifyLatency(sample ?? last(history), now) === 'value'
 }
 
 export const getNowProxyNodeName = (name: string) => {

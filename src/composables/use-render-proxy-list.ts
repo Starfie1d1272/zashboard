@@ -1,5 +1,5 @@
-import { latencyMapOf, smartOrderMap, type LatencyMap } from '@/assembly/proxies'
-import { NOT_CONNECTED, PROXY_SORT_TYPE } from '@/constant'
+import { getLatencyEvidence, smartOrderMap, useLatencyClock } from '@/assembly/proxies'
+import { PROXY_SORT_TYPE } from '@/constant'
 import { isProxyGroup } from '@/helper'
 import {
   isProxyNodeSearchMode,
@@ -15,20 +15,24 @@ import {
 import { computed, type ComputedRef } from 'vue'
 
 export function useRenderProxyList(proxies: ComputedRef<string[]>, groupName?: string) {
-  const latencyMap = latencyMapOf(groupName)
+  const now = useLatencyClock()
+  const evidence = computed(
+    () =>
+      new Map(proxies.value.map((name) => [name, getLatencyEvidence(name, groupName, now.value)])),
+  )
 
   const renderProxies = computed(() => {
-    const filtered = filterProxies(proxies.value, groupName, latencyMap.value)
+    const filtered = filterProxies(proxies.value, groupName, evidence.value)
 
-    return sortProxies(filtered, groupName, latencyMap.value)
+    return sortProxies(filtered, groupName, evidence.value)
   })
 
   const proxiesCount = computed(() => {
-    const latencies = latencyMap.value
+    const samples = evidence.value
     let available = 0
 
     for (const proxy of renderProxies.value) {
-      if ((latencies.get(proxy) ?? NOT_CONNECTED) !== NOT_CONNECTED) {
+      if (samples.get(proxy)?.state === 'value') {
         available++
       }
     }
@@ -39,17 +43,13 @@ export function useRenderProxyList(proxies: ComputedRef<string[]>, groupName?: s
   return { renderProxies, proxiesCount }
 }
 
-const filterProxies = (
-  proxies: string[],
-  groupName: string | undefined,
-  latencyMap: LatencyMap,
-) => {
+type EvidenceMap = Map<string, ReturnType<typeof getLatencyEvidence>>
+
+const filterProxies = (proxies: string[], groupName: string | undefined, evidence: EvidenceMap) => {
   let result = proxies
 
   if (hideUnavailableProxies.value) {
-    result = result.filter(
-      (name) => isProxyGroup(name) || (latencyMap.get(name) ?? NOT_CONNECTED) > NOT_CONNECTED,
-    )
+    result = result.filter((name) => isProxyGroup(name) || evidence.get(name)?.state !== 'failed')
   }
 
   if (isProxyNodeSearchMode.value && proxySearchKeyword.value) {
@@ -65,7 +65,7 @@ const filterProxies = (
   return result
 }
 
-const sortProxies = (proxies: string[], groupName: string | undefined, latencyMap: LatencyMap) => {
+const sortProxies = (proxies: string[], groupName: string | undefined, evidence: EvidenceMap) => {
   if (groupName && useSmartGroupSort.value && smartOrderMap.value[groupName]) {
     return sortBySmartOrder(proxies, smartOrderMap.value[groupName])
   }
@@ -80,7 +80,7 @@ const sortProxies = (proxies: string[], groupName: string | undefined, latencyMa
     ;(isProxyGroup(proxy) ? groups : nodes).push(proxy)
   })
 
-  const sortFunc = getSortFunc(proxySortType.value, latencyMap)
+  const sortFunc = getSortFunc(proxySortType.value, evidence)
   return groups.concat(nodes.sort(sortFunc))
 }
 
@@ -92,11 +92,14 @@ const sortBySmartOrder = (proxies: string[], orderMap: Record<string, number>) =
   })
 }
 
-const getSortFunc = (sortType: PROXY_SORT_TYPE, latencyMap: LatencyMap) => {
-  const latencyFor = (name: string) => {
-    const latency = latencyMap.get(name) ?? NOT_CONNECTED
-
-    return latency === NOT_CONNECTED ? Infinity : latency
+const getSortFunc = (sortType: PROXY_SORT_TYPE, evidence: EvidenceMap) => {
+  const byDelay = (a: string, b: string) => {
+    const first = evidence.get(a)
+    const second = evidence.get(b)
+    if (first?.state !== 'value') return second?.state === 'value' ? 1 : 0
+    if (second?.state !== 'value') return -1
+    const direction = sortType === PROXY_SORT_TYPE.LATENCY_ASC ? 1 : -1
+    return direction * (first.delay - second.delay)
   }
   switch (sortType) {
     case PROXY_SORT_TYPE.NAME_ASC:
@@ -104,9 +107,8 @@ const getSortFunc = (sortType: PROXY_SORT_TYPE, latencyMap: LatencyMap) => {
     case PROXY_SORT_TYPE.NAME_DESC:
       return (a: string, b: string) => b.localeCompare(a)
     case PROXY_SORT_TYPE.LATENCY_ASC:
-      return (a: string, b: string) => latencyFor(a) - latencyFor(b)
     case PROXY_SORT_TYPE.LATENCY_DESC:
-      return (a: string, b: string) => latencyFor(b) - latencyFor(a)
+      return byDelay
     default:
       return undefined
   }

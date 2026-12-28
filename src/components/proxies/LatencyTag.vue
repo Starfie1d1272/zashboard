@@ -33,17 +33,11 @@
   </div>
 </template>
 
-<script lang="ts">
-import { createSharedComposable, useTimestamp } from '@vueuse/core'
-
-const useLatencyClock = createSharedComposable(() => useTimestamp({ interval: 60_000 }))
-</script>
-
 <script setup lang="ts">
 import { NOT_CONNECTED } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import { useTooltip } from '@/composables/use-tooltip'
-import { getHistoryByName, getLatencyByName } from '@/assembly/proxies'
+import { classifyLatency, getHistoryByName, useLatencyClock } from '@/assembly/proxies'
 import { BoltIcon } from '@heroicons/vue/24/outline'
 import { CountUp } from 'countup.js'
 import dayjs from 'dayjs'
@@ -89,7 +83,7 @@ const props = defineProps<{
 const latencyRef = ref<HTMLElement | null>(null)
 const history = computed(() => getHistoryByName(props.name ?? '', props.groupName))
 const now = useLatencyClock()
-const latency = computed(() => getLatencyByName(props.name ?? '', props.groupName))
+const latency = computed(() => history.value.at(-1)?.delay ?? NOT_CONNECTED)
 let countUp: CountUp | null = null
 let shownLatency = latency.value
 
@@ -132,19 +126,9 @@ onUnmounted(() => {
   countUp = null
 })
 
-// Reuse one minute clock across visible tags. Old data remains inspectable; it
-// isn't equivalent to a current result. Three nominal 5-minute probe intervals.
-const RECENT_SAMPLE_MS = 15 * 60_000
-type LatencyState = 'loading' | 'unknown' | 'failed' | 'stale' | 'value'
-const state = computed<LatencyState>(() => {
-  if (props.loading) return 'loading'
-  const sample = history.value.at(-1)
-  if (!sample) return 'unknown'
-  const at = Date.parse(sample.time)
-  if (!Number.isFinite(at) || now.value - at > RECENT_SAMPLE_MS) return 'stale'
-  if (sample.delay === NOT_CONNECTED) return 'failed'
-  return 'value'
-})
+const state = computed(() =>
+  props.loading ? 'loading' : classifyLatency(history.value.at(-1), now.value),
+)
 const evidenceLabel = computed(() => {
   if (state.value === 'loading') return 'actionRunningLatency'
   if (state.value === 'unknown') return 'latencyNotMeasured'

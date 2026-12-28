@@ -1,22 +1,15 @@
 import { activeConnections, connectionAccessor, disconnectById } from '@/assembly/connections'
 import { driver } from '@/assembly/driver'
-import { GLOBAL, IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE } from '@/constant'
+import { GLOBAL, PROXY_TYPE } from '@/constant'
 import { showNotification } from '@/helper/notification'
 import { notifyRequestError } from '@/helper/request-error'
 import { beginProxySelection } from '@/store/proxy-operation-history'
-import { automaticDisconnection, iconReflectList, IPv6test } from '@/store/settings'
+import { automaticDisconnection, iconReflectList } from '@/store/settings'
 import { activeBackend } from '@/store/setup'
 
 import type { Proxy } from '@/types'
-import { last } from 'lodash'
 import { initSmartWeights } from './smart'
-import { IPv6Map, proxyGroupList, proxyMap, proxyProviederList } from './state'
-
-const getIPv6FromExtra = (proxy: Proxy) => {
-  const ipv6History = proxy.extra?.[IPV6_TEST_URL]?.history
-
-  return (last(ipv6History)?.delay ?? NOT_CONNECTED) > NOT_CONNECTED
-}
+import { proxyGroupList, proxyMap, proxyProviederList } from './state'
 
 let fetchSequence = 0
 
@@ -73,9 +66,6 @@ export const fetchProxies = async (observe?: (proxies: Record<string, Proxy>) =>
 
     if (iconReflect) {
       proxyMap.value[name].icon = iconReflect.icon
-    }
-    if (IPv6test.value && getIPv6FromExtra(proxy)) {
-      IPv6Map.value[name] = true
     }
 
     if (proxy.type.toLowerCase() === PROXY_TYPE.Smart) {

@@ -6,10 +6,11 @@
   >
     <template v-if="showDots">
       <div
-        v-for="node in nodesLatency"
+        v-for="node in latencyList"
         :key="node.name"
         class="flex size-3 items-center justify-center rounded-sm transition hover:scale-110"
-        :class="getBgColor(node.latency)"
+        :class="nodeColor(node)"
+        :aria-label="t(evidenceLabel(node.state))"
         ref="dotsRef"
         @mouseenter="(e) => makeTippy(e, node)"
         @click.stop="$emit('nodeclick', node.name)"
@@ -43,23 +44,35 @@
         }"
       />
       <div
-        :class="getBgColor(NOT_CONNECTED)"
+        class="bg-error/65"
+        :title="t('testFailed')"
         :style="{
-          width: getPreviewWidth(latencyCounts.notConnected),
+          width: getPreviewWidth(latencyCounts.failed),
         }"
+      />
+      <div
+        class="bg-base-content/25"
+        :title="t('latencyNotMeasured')"
+        :style="{ width: getPreviewWidth(latencyCounts.unknown) }"
+      />
+      <div
+        class="bg-base-content/40"
+        :title="t('latencySampleStale')"
+        :style="{ width: getPreviewWidth(latencyCounts.stale) }"
       />
     </div>
   </div>
 </template>
 
 <script setup lang="ts">
-import { NOT_CONNECTED, PROXY_PREVIEW_TYPE } from '@/constant'
+import { PROXY_PREVIEW_TYPE } from '@/constant'
 import { getColorForLatency } from '@/helper'
 import { useTooltip } from '@/composables/use-tooltip'
-import { latencyMapOf } from '@/assembly/proxies'
+import { getLatencyEvidence, useLatencyClock, type LatencyEvidence } from '@/assembly/proxies'
 import { lowLatency, mediumLatency, proxyPreviewType } from '@/store/settings'
 import { useElementSize } from '@vueuse/core'
 import { computed, ref } from 'vue'
+import { useI18n } from 'vue-i18n'
 
 const props = defineProps<{
   nodes: string[]
@@ -68,6 +81,8 @@ const props = defineProps<{
 }>()
 
 const { showTip } = useTooltip()
+const { t } = useI18n()
+const clock = useLatencyClock()
 const previewRef = ref<HTMLElement | null>(null)
 const { width } = useElementSize(previewRef)
 
@@ -75,20 +90,17 @@ const widthEnough = computed(() => {
   return width.value > 16 * props.nodes.length
 })
 
-const makeTippy = (e: Event, node: { name: string; latency: number }) => {
+const makeTippy = (e: Event, node: (typeof latencyList.value)[number]) => {
   const tag = document.createElement('div')
   const name = document.createElement('div')
 
   name.textContent = node.name
   tag.append(name)
 
-  if (node.latency !== NOT_CONNECTED) {
-    const latency = document.createElement('div')
-
-    latency.textContent = `${node.latency}ms`
-    latency.classList.add(getColorForLatency(node.latency))
-    tag.append(latency)
-  }
+  const latency = document.createElement('div')
+  latency.textContent = node.state === 'value' ? `${node.delay}ms` : t(evidenceLabel(node.state))
+  if (node.state === 'value') latency.classList.add(getColorForLatency(node.delay))
+  tag.append(latency)
 
   tag.classList.add('flex', 'items-center', 'gap-2')
   showTip(e, tag)
@@ -109,22 +121,23 @@ const showDots = computed(() => {
   )
 })
 
-const latencyMap = latencyMapOf(() => props.groupName)
 const latencyList = computed(() =>
-  props.nodes.map((name) => latencyMap.value.get(name) ?? NOT_CONNECTED),
+  props.nodes.map((name) => ({ name, ...getLatencyEvidence(name, props.groupName, clock.value) })),
 )
-
-const nodesLatency = computed(() => {
-  if (!showDots.value) {
-    return []
-  }
-
-  return props.nodes.map((name, index) => ({ name, latency: latencyList.value[index] }))
-})
+const evidenceLabel = (state: LatencyEvidence) => {
+  if (state === 'unknown') return 'latencyNotMeasured'
+  if (state === 'failed') return 'testFailed'
+  if (state === 'stale') return 'latencySampleStale'
+  return 'latencyLastSample'
+}
+const nodeColor = (node: (typeof latencyList.value)[number]) => {
+  if (node.state === 'failed') return 'bg-error/65'
+  if (node.state === 'stale') return 'bg-base-content/40'
+  if (node.state === 'unknown') return 'bg-base-content/25'
+  return getBgColor(node.delay)
+}
 const getBgColor = (latency: number) => {
-  if (latency === NOT_CONNECTED) {
-    return 'bg-base-content/60'
-  } else if (latency < lowLatency.value) {
+  if (latency < lowLatency.value) {
     return 'bg-low-latency'
   } else if (latency < mediumLatency.value) {
     return 'bg-medium-latency'
@@ -134,14 +147,14 @@ const getBgColor = (latency: number) => {
 }
 
 const latencyCounts = computed(() => {
-  const counts = { good: 0, medium: 0, bad: 0, notConnected: 0 }
+  const counts = { good: 0, medium: 0, bad: 0, failed: 0, stale: 0, unknown: 0 }
 
-  for (const latency of latencyList.value) {
-    if (latency === NOT_CONNECTED) {
-      counts.notConnected++
-    } else if (latency < lowLatency.value) {
+  for (const { state, delay } of latencyList.value) {
+    if (state !== 'value') {
+      counts[state]++
+    } else if (delay < lowLatency.value) {
       counts.good++
-    } else if (latency < mediumLatency.value) {
+    } else if (delay < mediumLatency.value) {
       counts.medium++
     } else {
       counts.bad++

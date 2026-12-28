@@ -12,7 +12,6 @@ import {
   getNowProxyNodeName,
   getProviderNameByProxy,
   getTestUrl,
-  IPv6Map,
   isLatencyTestable,
   proxyGroupList,
   proxyMap,
@@ -24,13 +23,12 @@ import {
 const latencyErrorKey = (error: unknown, group = false) => {
   if (axios.isAxiosError(error)) {
     const status = error.response?.status
-    if (!group && status === 503) return 'latencyNodeUnavailable'
-    if (!group && status === 504) return 'latencyNodeTimeout'
-    if (
-      group &&
-      status === 504 &&
-      error.response?.data?.message === 'get delay: all proxies timeout'
-    )
+    const message = error.response?.data?.message
+    // Match Mihomo's probe error payloads, not gateway HTTP status alone.
+    if (!group && status === 503 && message === 'An error occurred in the delay test')
+      return 'latencyNodeUnavailable'
+    if (!group && status === 504 && message === 'Timeout') return 'latencyNodeTimeout'
+    if (group && status === 504 && message === 'get delay: all proxies timeout')
       return 'latencyGroupUnavailable'
     if (status === 401 || status === 403) return 'latencyControllerUnauthorized'
     if (
@@ -77,9 +75,11 @@ const latencyTestForSingle = async (
   if (IPv6test.value) {
     try {
       const delay = await testNodeLatency(name, IPV6_TEST_URL, 2000)
-      if (isCurrent()) IPv6Map.value[name] = delay > NOT_CONNECTED
-    } catch {
-      if (isCurrent()) IPv6Map.value[name] = false
+      if (isCurrent() && isDelay(delay)) recordLatencySample(name, IPV6_TEST_URL, delay)
+    } catch (error) {
+      if (isCurrent() && isNodeProbeFailure(latencyErrorKey(error))) {
+        recordLatencySample(name, IPV6_TEST_URL, NOT_CONNECTED)
+      }
     }
   }
 
@@ -239,14 +239,12 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
       )
 
       if (!isCurrent()) return
-      all.forEach((name) => {
-        IPv6Map.value[getNowProxyNodeName(name)] = ipv6LatencyResult[name] > NOT_CONNECTED
-      })
+      for (const name of all) {
+        const delay = ipv6LatencyResult?.[name]
+        if (isDelay(delay)) recordLatencySample(name, IPV6_TEST_URL, delay)
+      }
     } catch {
-      if (!isCurrent()) return
-      all.forEach((name) => {
-        IPv6Map.value[getNowProxyNodeName(name)] = false
-      })
+      // A failed IPv6 group request supplies no new evidence for any node.
     }
   }
   if (!isCurrent()) return
