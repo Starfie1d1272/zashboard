@@ -173,19 +173,21 @@ const exportHistory = async () => {
 }
 
 const clearHistory = async () => {
+  // Present only one dialog at a time so the shared confirmation is clickable.
+  open.value = false
   const { confirmed } = await showConfirmDialog({
+    title: t('proxyOperationHistoryClear'),
     message: t('proxyOperationHistoryClearConfirm'),
     confirmButtonClass: 'btn-error',
   })
-  if (!confirmed) return
-  busy.value = true
-  try {
-    await clearProxyOperationHistory()
-    proxyOperationHistoryError.value = false
-    await load()
-  } catch {
-    error.value = true
-    busy.value = false
+  if (confirmed) {
+    try {
+      await clearProxyOperationHistory()
+      proxyOperationHistoryError.value = false
+    } catch {
+      proxyOperationHistoryError.value = true
+    }
   }
+  open.value = true
 }
 </script>
