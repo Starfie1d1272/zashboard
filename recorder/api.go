@@ -71,6 +71,8 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	switch p[3] {
+	case "pair":
+		s.exchange(w, r, b)
 	case "operations":
 		if r.Method != "POST" {
 			fail(w, 405, "method_not_allowed")
@@ -95,7 +97,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 200, Data{"id": op.ID, "stored": true})
-	case "history", "capabilities":
+	case "history", "capabilities", "diagnostics":
 		if r.Method != "GET" {
 			fail(w, 405, "method_not_allowed")
 			return
@@ -109,6 +111,23 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		q := r.URL.Query()
+		if p[3] == "diagnostics" {
+			provider, target := q.Get("provider"), q.Get("target")
+			fresh := 300
+			asOf := now()
+			if q.Has("asOf") {
+				asOf, e = date(q.Get("asOf"))
+			}
+			if e == nil && q.Has("freshSeconds") {
+				fresh, e = strconv.Atoi(q.Get("freshSeconds"))
+			}
+			if e != nil || provider == "" || target == "" || fresh < 1 || fresh > 86400 {
+				fail(w, 400, "provider_target_and_valid_window_required")
+				return
+			}
+			reply(w, 200, h.diagnose(provider, target, asOf, fresh))
+			return
+		}
 		from, to := q.Get("from"), q.Get("to")
 		if from != "" {
 			from, e = date(from)
@@ -152,6 +171,7 @@ type selection struct {
 	Fixed *string `json:"fixed,omitempty"`
 }
 type operation struct {
+	Action     string     `json:"action,omitempty"`
 	ID         string     `json:"id"`
 	At         string     `json:"at"`
 	Group      string     `json:"group"`
@@ -165,7 +185,10 @@ type operation struct {
 
 func (h *history) receipt(o operation) (int, error) {
 	at, e := date(o.At)
-	if !validID.MatchString(o.ID) || e != nil || o.Group == "" || o.Requested == "" || len(o.Group) > 1024 || len(o.Requested) > 1024 || !slices.Contains([]string{"accepted", "rejected", "unknown"}, o.Outcome) {
+	if o.Action == "" {
+		o.Action = "select"
+	}
+	if !slices.Contains([]string{"select", "unpin"}, o.Action) || !validID.MatchString(o.ID) || e != nil || o.Group == "" || (o.Requested == "" && o.Action != "unpin") || len(o.Group) > 1024 || len(o.Requested) > 1024 || !slices.Contains([]string{"accepted", "rejected", "unknown"}, o.Outcome) {
 		return 400, errors.New("invalid_operation")
 	}
 	obs := ""
@@ -175,7 +198,7 @@ func (h *history) receipt(o operation) (int, error) {
 			return 400, errors.New("invalid_observation")
 		}
 	}
-	d := Data{"group": o.Group, "requested": o.Requested, "outcome": o.Outcome}
+	d := Data{"action": o.Action, "group": o.Group, "requested": o.Requested, "outcome": o.Outcome}
 	if o.Before != nil {
 		d["before"] = o.Before
 	}
@@ -188,7 +211,7 @@ func (h *history) receipt(o operation) (int, error) {
 	defer h.Unlock()
 	id := "op:" + o.ID
 	if old, ok := h.ids[id]; ok {
-		if old.At != at || old.Data["group"] != o.Group || old.Data["requested"] != o.Requested {
+		if old.Data["action"] != o.Action || old.At != at || old.Data["group"] != o.Group || old.Data["requested"] != o.Requested {
 			return 409, errors.New("operation_conflict")
 		}
 		for _, key := range []string{"before", "observed", "observedAt"} {

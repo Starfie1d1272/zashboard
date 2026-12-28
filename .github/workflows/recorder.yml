@@ -1,0 +1,59 @@
+name: Runtime recorder
+on:
+  pull_request:
+    paths: ['recorder/**', '.github/workflows/recorder.yml']
+  push:
+    tags: ['recorder-v*']
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: false
+      - working-directory: recorder
+        run: go vet ./... && go test -race ./...
+  publish:
+    needs: verify
+    if: startsWith(github.ref, 'refs/tags/recorder-v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v6
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26'
+          cache: false
+      - run: |
+          set -euo pipefail
+          cd recorder
+          test "recorder-v$(go run . version | cut -d' ' -f1)" = "$GITHUB_REF_NAME"
+          mkdir -p ../dist-recorder
+          for os in linux darwin windows; do
+            for arch in amd64 arm64; do
+              name=zashboard-recorder_${os}_${arch}
+              ext=; [[ $os == windows ]] && ext=.exe
+              export GOOS=$os GOARCH=$arch CGO_ENABLED=0
+              go build -trimpath -ldflags="-s -w" -o "../dist-recorder/$name$ext" .
+              stage=$(mktemp -d)
+              cp "../dist-recorder/$name$ext" "$stage/zashboard-recorder$ext"
+              cp README.md ../LICENSE "$stage/"
+              if [[ $os == windows ]]; then
+                cp install/install.ps1 install/Install.cmd "$stage/"
+                (cd "$stage" && zip -q "$GITHUB_WORKSPACE/dist-recorder/$name.zip" ./*)
+              else
+                cp install/install.sh "$stage/Install.command"; chmod +x "$stage/Install.command"
+                tar czf "../dist-recorder/$name.tar.gz" -C "$stage" .
+              fi
+              rm -r "$stage"
+            done
+          done
+          cd ../dist-recorder; sha256sum * > SHA256SUMS
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" dist-recorder/* --verify-tag --title "$GITHUB_REF_NAME" --notes "Standalone local runtime recorder. Checksums, portable binaries and desktop setup packages." --latest=false

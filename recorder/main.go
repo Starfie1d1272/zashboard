@@ -14,7 +14,6 @@ import (
 	"os/signal"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 )
@@ -36,6 +35,8 @@ func cmd(args []string, out io.Writer) error {
 	sec := f.String("secret-env", "", "environment variable holding Controller secret")
 	tok := f.String("token-env", "", "environment variable holding read-only token")
 	connections := f.Bool("connections", false, "record connection metadata for the authorized device scope")
+	link := f.Bool("link", false, "return five-minute single-use authorization link")
+	dashboard := f.String("dashboard", "", "dashboard URL, including its install path")
 	origin := f.String("origin", "", "exact dashboard origin")
 	kind := f.String("kind", "", "event kind")
 	from := f.String("from", "", "RFC3339 start")
@@ -117,11 +118,15 @@ func cmd(args []string, out io.Writer) error {
 					return e
 				}
 			}
-			baseURL := c.PublicBase
-			if baseURL == "" {
-				baseURL = "http://" + c.Listen
+			if *link {
+				v, e := pairLink(*p, c, b, *origin, *dashboard)
+				if e != nil {
+					return e
+				}
+				_, e = fmt.Fprintln(out, v)
+				return e
 			}
-			return json.NewEncoder(out).Encode(Data{"version": 1, "baseUrl": baseURL, "backendId": b.ID, "readToken": b.Read, "receiptToken": b.Receipt, "controllerUrl": b.URL})
+			return json.NewEncoder(out).Encode(pairingData(c, b))
 		}
 		return errors.New("unknown backend")
 	case "serve":
@@ -226,5 +231,3 @@ func serve(path string, c Config) error {
 	}
 	return e
 }
-
-var _ = strings.Builder{}

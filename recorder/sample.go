@@ -169,7 +169,14 @@ func (h *history) poll(ctx context.Context, b Backend) {
 	owner := map[string]string{}
 	if outcomes["providers"] == "" {
 		for n, p := range providers.Providers {
-			d := Data{"provider": n, "nodes": len(p.Proxies)}
+			members := make([]string, 0, len(p.Proxies))
+			for _, v := range p.Proxies {
+				if v.Name != "" {
+					members = append(members, v.Name)
+				}
+			}
+			sort.Strings(members)
+			d := Data{"provider": n, "nodes": len(p.Proxies), "members": members}
 			put(d, "updatedAt", p.UpdatedAt)
 			put(d, "vehicleType", p.VehicleType)
 			put(d, "target", cleanTarget(p.TestURL))
@@ -210,7 +217,7 @@ func (h *history) poll(ctx context.Context, b Backend) {
 				put(d, k, s)
 			}
 			key := "conn:" + c.ID
-			p, ok := h.last[key]
+			p, ok := h.last["k:"+digest(key)]
 			if ok && string(encoded(p.Data["chains"])) == string(encoded(c.Chains)) {
 				t, _ := time.Parse(time.RFC3339Nano, p.Observed)
 				if time.Since(t) < 5*time.Minute {
@@ -230,6 +237,9 @@ func (h *history) run(ctx context.Context, b Backend, seconds int) {
 	ts := now()
 	for _, s := range []string{"version", "proxies", "providers", "connections"} {
 		d := Data{"stream": s, "state": "unknown", "reason": "recorder_started"}
+		if old, ok := h.streams[s]; ok && old.At != "" {
+			d["lastConfirmedAt"] = old.At
+		}
 		out = append(out, h.event("coverage", ts, ts, "coverage:"+s, d))
 	}
 	h.storageError = h.commit(out, ts) != nil

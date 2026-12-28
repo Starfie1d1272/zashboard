@@ -46,6 +46,7 @@ type history struct {
 	pollAt, day   string
 	oldestDropped string
 	storageError  bool
+	secrets       []string
 }
 
 func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:12]) }
@@ -54,7 +55,7 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
-	h := &history{id: b.ID, path: filepath.Join(dir, b.ID+".jsonl"), budget: max}
+	h := &history{id: b.ID, path: filepath.Join(dir, b.ID+".jsonl"), budget: max, secrets: []string{b.Secret, b.Read, b.Receipt}}
 	h.index()
 	f, e := os.Open(h.path)
 	if os.IsNotExist(e) {
@@ -127,6 +128,10 @@ func (h *history) event(kind, at, observed, key string, d Data) row {
 	source := "controller-sample"
 	if kind == "coverage" || kind == "summary" {
 		source = "recorder"
+	}
+	d = redact(d, h.secrets).(Data)
+	if key != "" {
+		key = "k:" + digest(key)
 	}
 	id := digest(h.id + "|" + kind + "|" + key + "|" + at + "|" + string(encoded(d)))
 	return row{Event: Event{ID: id, Backend: h.id, Kind: kind, At: at, Observed: observed, Source: source, Data: d}, Key: key}
@@ -253,7 +258,7 @@ func (h *history) compact(batch []row, ts string) error {
 	return nil
 }
 func (h *history) state(out *[]row, kind, key, ts string, d Data) {
-	if p, ok := h.last[key]; ok && bytes.Equal(encoded(p.Data), encoded(d)) {
+	if p, ok := h.last["k:"+digest(key)]; ok && bytes.Equal(encoded(p.Data), encoded(d)) {
 		return
 	}
 	*out = append(*out, h.event(kind, ts, ts, key, d))
@@ -263,7 +268,15 @@ func (h *history) setStream(out *[]row, name, state, reason, ts string) {
 	if reason != "" {
 		d["reason"] = reason
 	}
-	h.state(out, "coverage", "coverage:"+name, ts, d)
+	key := "coverage:" + name
+	prev, exists := h.last["k:"+digest(key)]
+	previous, _ := time.Parse(time.RFC3339Nano, prev.Observed)
+	current, _ := time.Parse(time.RFC3339Nano, ts)
+	if !exists || current.Sub(previous) >= 5*time.Minute {
+		*out = append(*out, h.event("coverage", ts, ts, key, d))
+	} else {
+		h.state(out, "coverage", key, ts, d)
+	}
 	h.streams[name] = stream{state, ts, reason}
 }
 func (h *history) page(from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
