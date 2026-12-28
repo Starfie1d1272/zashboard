@@ -36,6 +36,7 @@ func cmd(args []string, out io.Writer) error {
 	sec := f.String("secret-env", "", "environment variable holding Controller secret")
 	tok := f.String("token-env", "", "environment variable holding read-only token")
 	connections := f.Bool("connections", false, "record connection metadata for the authorized device scope")
+	alias := f.String("controller-alias", "", "explicit canonical Controller URL as seen by this dashboard")
 	link := f.Bool("link", false, "return five-minute single-use authorization link")
 	dashboard := f.String("dashboard", "", "dashboard URL, including its install path")
 	origin := f.String("origin", "", "exact dashboard origin")
@@ -113,8 +114,23 @@ func cmd(args []string, out io.Writer) error {
 			if b.ID != *id {
 				continue
 			}
+			changed := false
 			if !slices.Contains(b.Origins, *origin) {
-				c.Backends[i].Origins = append(b.Origins, *origin)
+				b.Origins = append(b.Origins, *origin)
+				changed = true
+			}
+			if *alias != "" {
+				a, e := safeURL(*alias)
+				if e != nil {
+					return e
+				}
+				if a != b.URL && !slices.Contains(b.Aliases, a) {
+					b.Aliases = append(b.Aliases, a)
+					changed = true
+				}
+			}
+			if changed {
+				c.Backends[i] = b
 				if e = save(*p, c); e != nil {
 					return e
 				}

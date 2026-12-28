@@ -27,7 +27,7 @@ func pairingData(c Config, b Backend) Data {
 	if base == "" {
 		base = "http://" + c.Listen
 	}
-	return Data{"version": 1, "baseUrl": base, "backendId": b.ID, "readToken": b.Read, "receiptToken": b.Receipt, "controllerUrl": b.URL}
+	return Data{"version": 1, "baseUrl": base, "backendId": b.ID, "readToken": b.Read, "receiptToken": b.Receipt, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...)}
 }
 func grantPath(config, id string) string { return filepath.Join(filepath.Dir(config), ".pair-"+id) }
 func fullDigest(code string) string {

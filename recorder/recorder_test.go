@@ -27,7 +27,7 @@ func TestPassiveMultiBackendEndToEnd(t *testing.T) {
 		}
 		paths = append(paths, r.URL.Path)
 		target := "https://name:pass@ai.example/health?mode=model&token=" + secret
-		node := Data{"name": "region-a", "type": "ss", "extra": Data{target: Data{"history": []Data{{"time": ts, "delay": 17}}}}}
+		node := Data{"history": []Data{{"time": ts, "delay": 17}}, "name": "region-a", "type": "ss", "extra": Data{target: Data{"history": []Data{{"time": ts, "delay": 17}}}}}
 		switch r.URL.Path {
 		case "/version":
 			json.NewEncoder(w).Encode(Data{"version": "fixture", "secret": secret})
@@ -36,7 +36,7 @@ func TestPassiveMultiBackendEndToEnd(t *testing.T) {
 		case "/providers/proxies":
 			json.NewEncoder(w).Encode(Data{"providers": Data{"airport": Data{"proxies": []Data{node}, "url": "https://subs.invalid/" + secret}}})
 		case "/connections":
-			json.NewEncoder(w).Encode(Data{"connections": []Data{{"id": "sample-c", "upload": 12345, "download": 999, "chains": []string{"real-node", "Auto"}, "metadata": Data{"host": "chat.example", "destinationIP": "203.0.113.9", "destinationPort": "443", "process": "Browser", "authorization": secret}}}})
+			json.NewEncoder(w).Encode(Data{"connections": []Data{{"id": "sample-c", "upload": 12345, "download": 999, "chains": []string{"real-node", "Auto"}, "metadata": Data{"destinationGeoIP": []string{"jp", "asia"}, "specialProxy": Data{"unknown": true}, "host": "chat.example", "destinationIP": "203.0.113.9", "destinationPort": "443", "process": "Browser", "authorization": secret}}}})
 		default:
 			t.Errorf("unexpected active endpoint %s", r.URL.Path)
 			w.WriteHeader(404)
@@ -122,7 +122,7 @@ func TestPassiveMultiBackendEndToEnd(t *testing.T) {
 		t.Fatalf("wrong health %s", data)
 	}
 	_, data = call("GET", "lab/history?kind=connection", b.Read, "", "")
-	if !bytes.Contains(data, []byte("real-node")) || !bytes.Contains(data, []byte("203.0.113.9")) || bytes.Contains(data, []byte("predicted-not-proof")) {
+	if !bytes.Contains(data, []byte("real-node")) || !bytes.Contains(data, []byte(`"destinationGeoIP":["jp","asia"]`)) || !bytes.Contains(data, []byte("203.0.113.9")) || bytes.Contains(data, []byte("predicted-not-proof")) {
 		t.Fatal("actual chain missing")
 	}
 	raw, _ := os.ReadFile(h.path)
@@ -211,6 +211,7 @@ func TestFreshnessDenominatorAndAuthority(t *testing.T) {
 	end := timestamp(t0)
 	late := timestamp(t0.Add(-15 * time.Minute))
 	var rows []row
+	rows = append(rows, h.event("coverage", end, end, "coverage:providers", Data{"stream": "providers", "state": "ok"}))
 	rows = append(rows, h.event("provider", late, late, "p", Data{"provider": "airport", "members": []string{"a", "b", "c", "d"}}))
 	for _, v := range []struct {
 		n, target, at string
@@ -242,5 +243,60 @@ func BenchmarkUnchangedPollEvidence(b *testing.B) {
 		if e := h.commit(out, ts); e != nil {
 			b.Fatal(e)
 		}
+	}
+}
+
+func TestLossAndProviderRemovalAreNotNegativeMeasurements(t *testing.T) {
+	state := 0
+	sampleTime := now()
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/version":
+			io.WriteString(w, `{"version":"x"}`)
+		case "/proxies":
+			io.WriteString(w, `{"proxies":{}}`)
+		case "/providers/proxies":
+			if state == 1 {
+				w.WriteHeader(503)
+				return
+			}
+			if state == 2 {
+				io.WriteString(w, `{"providers":{}}`)
+				return
+			}
+			json.NewEncoder(w).Encode(Data{"providers": Data{"A": Data{"proxies": []Data{{"name": "n", "extra": Data{"https://test.invalid": Data{"history": []Data{{"time": sampleTime, "delay": 0}}}}}}}}})
+		}
+	}))
+	defer server.Close()
+	b := Backend{ID: "loss", URL: server.URL}
+	h, e := openHistory(t.TempDir(), b, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for i, want := range []string{"all_members_failed_this_target", "insufficient_membership_coverage", "provider_removed"} {
+		state = i
+		h.poll(context.Background(), b)
+		res := h.diagnose("A", "https://test.invalid", now(), 300)
+		if res["classification"] != want {
+			t.Fatal(res)
+		}
+	}
+	ts := now()
+	v := h.event("provider", ts, ts, "provider:A", Data{"provider": "A", "members": []string{strings.Repeat("x", 30000)}})
+	if e = h.commit([]row{v}, ts); e != nil {
+		t.Fatal(e)
+	}
+	if h.streams["journal"].Reason != "record_size_limit" {
+		t.Fatal("invisible loss")
+	}
+	again, e := openHistory(filepath.Dir(h.path), b, 65536)
+	if e != nil || again.streams["journal"].Reason != "record_size_limit" {
+		t.Fatal("lost loss marker on restart")
+	}
+	if got := redactString("Authorization: Bearer EXPLICIT_CREDENTIAL", nil); strings.Contains(got, "EXPLICIT_CREDENTIAL") {
+		t.Fatal("auth value retained")
+	}
+	if got := redactString("user@example / Tokyo 192.0.2.2", nil); got != "user@example / Tokyo 192.0.2.2" {
+		t.Fatal("ordinary local values lost")
 	}
 }

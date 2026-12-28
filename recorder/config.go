@@ -27,6 +27,7 @@ type Backend struct {
 	Secret      string   `json:"secret,omitempty"`
 	Read        string   `json:"readToken"`
 	Receipt     string   `json:"receiptToken"`
+	Aliases     []string `json:"controllerAliases,omitempty"`
 	Connections bool     `json:"connections"`
 	Origins     []string `json:"origins,omitempty"`
 }
@@ -107,6 +108,13 @@ func validate(c Config) error {
 		}
 		ids[b.ID] = true
 		urls[u] = true
+		for _, a := range b.Aliases {
+			canonical, e := safeURL(a)
+			if e != nil || canonical != a || urls[a] {
+				return errors.New("invalid or ambiguous controller alias")
+			}
+			urls[a] = true
+		}
 		keys[b.Read] = true
 		keys[b.Receipt] = true
 	}

@@ -107,7 +107,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p[3] == "capabilities" {
-			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true})
+			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true})
 			return
 		}
 		q := r.URL.Query()
@@ -146,7 +146,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		filters := map[string]string{}
 		for k := range q {
 			switch k {
-			case "group", "provider", "node", "target", "host", "connectionId":
+			case "source", "group", "provider", "node", "target", "host", "connectionId":
 				filters[k] = q.Get(k)
 			case "kind", "from", "to", "limit", "cursor":
 			default:
@@ -206,12 +206,13 @@ func (h *history) receipt(o operation) (int, error) {
 		d["observed"] = o.Observed
 	}
 	put(d, "observedAt", obs)
+	d = redact(d, h.secrets).(Data)
 	ts := now()
 	h.Lock()
 	defer h.Unlock()
 	id := "op:" + o.ID
 	if old, ok := h.ids[id]; ok {
-		if old.Data["action"] != o.Action || old.At != at || old.Data["group"] != o.Group || old.Data["requested"] != o.Requested {
+		if old.Data["action"] != o.Action || old.At != at || old.Data["group"] != d["group"] || old.Data["requested"] != d["requested"] {
 			return 409, errors.New("operation_conflict")
 		}
 		for _, key := range []string{"before", "observed", "observedAt"} {
@@ -238,6 +239,9 @@ func (h *history) receipt(o operation) (int, error) {
 	v := h.event("operation", at, ts, "", d)
 	v.Source = "dashboard-receipt"
 	v.ID = id
+	if int64(len(encoded(v))) > h.budget/3 {
+		return 413, errors.New("receipt_exceeds_record_budget")
+	}
 	if e = h.commit([]row{v}, ts); e != nil {
 		h.storageError = true
 		return 503, errors.New("journal_unavailable")

@@ -3,6 +3,7 @@ package main
 import (
 	"bufio"
 	"bytes"
+	"container/heap"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
@@ -167,6 +168,7 @@ func (h *history) event(kind, at, observed, key string, d Data) row {
 func (h *history) commit(out []row, ts string) error { // caller holds lock. Inspect disk failures, never claim a stored event before the write.
 	var buf bytes.Buffer
 	var batch []row
+	dropped := map[string]int{}
 	seen := map[string]bool{}
 	for _, v := range out {
 		prev, exists := h.ids[v.ID]
@@ -174,9 +176,25 @@ func (h *history) commit(out []row, ts string) error { // caller holds lock. Ins
 			continue
 		}
 		if len(encoded(v)) > int(h.budget/3) {
+			dropped[v.Kind]++
+			if v.Kind == "provider" {
+				name, _ := v.Data["provider"].(string)
+				if len(name) < 1024 {
+					m := h.event("provider", v.At, v.Observed, "provider:"+name, Data{"provider": name, "present": true, "membershipIncomplete": true})
+					batch = append(batch, m)
+					buf.Write(encoded(m))
+					buf.WriteByte('\n')
+				}
+			}
 			continue
 		}
 		seen[v.ID] = true
+		batch = append(batch, v)
+		buf.Write(encoded(v))
+		buf.WriteByte('\n')
+	}
+	if len(dropped) > 0 {
+		v := h.event("coverage", ts, ts, "coverage:journal", Data{"stream": "journal", "state": "partial", "reason": "record_size_limit", "omittedObservations": dropped})
 		batch = append(batch, v)
 		buf.Write(encoded(v))
 		buf.WriteByte('\n')
@@ -307,50 +325,67 @@ func (h *history) setStream(out *[]row, name, state, reason, ts string) {
 	}
 	h.streams[name] = stream{state, ts, reason}
 }
+
+type eventHeap []Event
+
+func (h eventHeap) Len() int           { return len(h) }
+func (h eventHeap) Less(i, j int) bool { return older(h[i], h[j]) }
+func (h eventHeap) Swap(i, j int)      { h[i], h[j] = h[j], h[i] }
+func (h *eventHeap) Push(v any)        { *h = append(*h, v.(Event)) }
+func (h *eventHeap) Pop() any          { xs := *h; v := xs[len(xs)-1]; *h = xs[:len(xs)-1]; return v }
+func older(a, b Event) bool {
+	return a.Observed < b.Observed || (a.Observed == b.Observed && a.ID < b.ID)
+}
 func (h *history) page(from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
-	h.Lock()
-	defer h.Unlock()
-	list := make([]Event, 0)
-	for _, v := range h.ids {
-		if (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) {
-			continue
-		}
-		match := true
-		for k, val := range filters {
-			if val != "" && v.Data[k] != val {
-				match = false
-				break
-			}
-		}
-		if match {
-			list = append(list, v.Event)
-		}
-	}
-	sort.Slice(list, func(i, j int) bool {
-		if list[i].Observed == list[j].Observed {
-			return list[i].ID > list[j].ID
-		}
-		return list[i].Observed > list[j].Observed
-	})
+	var boundary Event
 	if cursor != "" {
 		parts := strings.Split(cursor, "~")
 		if len(parts) != 2 {
 			return nil, errors.New("invalid cursor")
 		}
-		index := sort.Search(len(list), func(i int) bool {
-			return list[i].Observed < parts[0] || (list[i].Observed == parts[0] && list[i].ID < parts[1])
-		})
-		list = list[index:]
+		boundary = Event{Observed: parts[0], ID: parts[1]}
 	}
+	h.Lock()
+	list := make(eventHeap, 0, limit+1)
+	for _, v := range h.ids {
+		if (cursor != "" && !older(v.Event, boundary)) || (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) {
+			continue
+		}
+		match := true
+		for k, val := range filters {
+			if val == "" {
+				continue
+			}
+			if k == "source" {
+				match = v.Source == val
+			} else {
+				match = v.Data[k] == val
+			}
+			if !match {
+				break
+			}
+		}
+		if match {
+			if len(list) < limit+1 {
+				heap.Push(&list, v.Event)
+			} else if older(list[0], v.Event) {
+				list[0] = v.Event
+				heap.Fix(&list, 0)
+			}
+		}
+	}
+	st := map[string]stream{}
+	for k, v := range h.streams {
+		st[k] = v
+	}
+	coverage := Data{"lastPollAt": h.pollAt, "streams": st, "detailDroppedThrough": h.oldestDropped, "storageError": h.storageError, "connectionsSampled": st["connections"].State == "ok"}
+	h.Unlock()
+	sort.Slice(list, func(i, j int) bool { return older(list[j], list[i]) })
 	next := ""
 	if len(list) > limit {
 		list = list[:limit]
 		r := list[limit-1]
 		next = r.Observed + "~" + r.ID
 	}
-	st := map[string]stream{}
-	for k, v := range h.streams {
-		st[k] = v
-	}
-	return Data{"version": 1, "events": list, "nextCursor": next, "coverage": Data{"lastPollAt": h.pollAt, "streams": st, "detailDroppedThrough": h.oldestDropped, "storageError": h.storageError, "connectionsSampled": true}}, nil
+	return Data{"version": 1, "events": []Event(list), "nextCursor": next, "coverage": coverage}, nil
 }
