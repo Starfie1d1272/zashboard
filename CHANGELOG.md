@@ -2,59 +2,111 @@
 
 ## [3.32.0](https://github.com/Starfie1d1272/zashboard/compare/v3.31.1...v3.32.0) (2026-12-28)
 
-### Features
+### 中文
 
-* open Runtime history beside Overview settings or from proxy settings; browser history records selection and unpin operations by default, with bounded retention and JSONL export
-* optionally connect the standalone [Runtime history recorder v1.0.0](https://github.com/Starfie1d1272/zashboard/releases/tag/recorder-v1.0.0) for history beyond browser sessions, showing device observations, operation receipts, collection coverage and filters
-* query the authorized recorder directly from an agent for historical analysis, including exact-target provider diagnostics and daily summaries; no core modification or open dashboard is required
+#### 新增功能
 
-### Bug Fixes
+- 新增运行历史，可从概览和代理设置打开。浏览器默认记录面板发出的节点选择和解除固定操作，支持查看、筛选、关闭记录及 JSONL 导出。
+- 支持连接独立运行历史记录器，关闭面板后也能持续记录已授权控制器的运行观测、操作结果与采集覆盖情况。
+- AI Agent 可直接查询已授权记录器的历史数据，包括指定测试目标的代理提供者诊断和每日摘要，无需打开面板或修改内核。
 
-* distinguish unmeasured and stale latency from confirmed failure; do not substitute generic results for a selected test target or treat gateway errors as node failures
-* preserve group pins during latency tests and provide an explicit release action with subsequent controller readback
-* isolate runtime history and recorder authorizations by controller, exclude authorization from portable settings, and retain undelivered receipts until acknowledged
+#### 功能变更
 
-The optional recorder requires an explicit installation and authorized controller binding. The browser continues to work without it. Observations and retention depend on the controller, collector availability and storage budget; they do not prove the actual egress or application availability.
+- 解除策略组固定改为独立操作，并显示控制器确认结果，不再依赖测速过程触发。
+
+#### 问题修复
+
+- 修复测速时误解除策略组固定的问题。
+- 明确区分未测速、过期与确认失败，修复测速结果与选定测试目标不一致的问题；控制器或网络异常不再被误判为节点失败。
+- 修复代理提供者未配置健康检查地址时，手动测速没有结果的问题，改用面板设置的测试地址和超时时间；已配置地址的提供者保持原有检测方式。
+
+#### 说明
+
+- 浏览器运行历史可独立使用。关闭面板后的连续采集需单独安装并授权记录器。
+- 不同控制器的记录相互隔离，记录器授权不随设置导入导出传递。历史观测不代表真实出口或应用可达性。
+
+### English
+
+#### Features
+
+- Added Runtime history, accessible from Overview and proxy settings. The browser records dashboard-issued proxy selections and unpin operations by default, with viewing, filtering, opt-out and JSONL export.
+- Connect an optional standalone runtime history recorder to collect authorized controller observations, operation outcomes and collection coverage even when the dashboard is closed.
+- AI agents can query authorized recorder history directly, including target-specific proxy provider diagnostics and daily summaries, without opening the dashboard or modifying the core.
+
+#### Changes
+
+- Releasing a group pin is now a separate action with controller confirmation, rather than being triggered during latency tests.
+
+#### Bug fixes
+
+- Fixed group pins being unintentionally released during latency tests.
+- Distinguished unmeasured, stale and confirmed failed latency. Fixed mismatched test-target results and prevented controller or network errors from being misclassified as node failures.
+- Fixed manual latency tests for providers without a health-check URL. These tests now use the dashboard's configured URL and timeout; providers with a configured URL retain their existing checks.
+
+#### Notes
+
+- Browser-local history works independently. Continuous collection while the dashboard is closed requires a separately installed and authorized recorder.
+- History is isolated by controller, and recorder authorization is excluded from settings import and export. Observations do not establish actual egress or application availability.
 
 ## [3.31.1](https://github.com/Starfie1d1272/zashboard/compare/v3.31.0...v3.31.1) (2026-12-23)
 
-### Features
+### 中文
 
-* publish the `dist-cdn-fonts.zip` archive and `gh-pages-cdn-fonts` branch in the same layout as the original project for router plugins and dashboard aggregators
+#### 功能变更
+
+- 恢复与原项目一致的 CDN 字体版本分发方式（`dist-cdn-fonts.zip` 和 `gh-pages-cdn-fonts`），方便路由器插件及面板聚合工具继续集成。
+
+### English
+
+#### Changes
+
+- Restored the original project's CDN-fonts distribution layout (`dist-cdn-fonts.zip` and `gh-pages-cdn-fonts`) for compatibility with router plugins and dashboard aggregators.
 
 ## [3.31.0](https://github.com/Starfie1d1272/zashboard/compare/v3.30.0...v3.31.0) (2026-12-14)
 
-First independently maintained release. Documentation, release tooling and screenshots were reworked, and the dashboard now targets Mihomo and Mihomo Smart only.
+### 中文
 
-### Features
+#### 功能变更
 
-* separate the overview into its own page and check for dashboard updates by default ([0558058](https://github.com/Starfie1d1272/zashboard/commit/0558058fe2c277eba027d2938bb8c55858154d50))
-* require ctrl/cmd + wheel to zoom the earth globe ([9e77e23](https://github.com/Starfie1d1272/zashboard/commit/9e77e239b76a717a75ae73cd608f139a83f4c9f8))
-* improve search history for logs and connections ([e900d80](https://github.com/Starfie1d1272/zashboard/commit/e900d8002b9d7db12150d2fc4fd1990e416e39c4))
+- 调整维护方向，专注 Mihomo 和 Mihomo Smart。移除 dae 内核支持及 HonkStats 集成。
+- 概览默认作为独立页面显示，可在设置中恢复原布局。
+- 默认开启面板自动升级；内核仍只检查更新，由用户手动升级。已保存的设置优先。
+- 地球视图改为按住 Ctrl（macOS 为 Command）并滚动鼠标滚轮缩放，避免普通滚动误触。
+- 改进日志与连接页面的搜索历史。
+- 次要页面改为访问时加载，减少首次加载所需资源。
 
-### Bug Fixes
+#### 问题修复
 
-* keep a stale UI update request from upgrading a newly connected backend ([0558058](https://github.com/Starfie1d1272/zashboard/commit/0558058fe2c277eba027d2938bb8c55858154d50))
-* show the full day count for uptime longer than 30 days ([#822](https://github.com/Zephyruso/zashboard/issues/822)) ([84801bb](https://github.com/Starfie1d1272/zashboard/commit/84801bbac94cd802abcf010d441d79369bad0107))
-* bracket bare IPv6 backend hosts in URLs and labels ([#823](https://github.com/Zephyruso/zashboard/issues/823)) ([394bfb4](https://github.com/Starfie1d1272/zashboard/commit/394bfb4941c5f2f8df8ec1ef0151c4ba26609319))
-* smooth mobile proxy group panel animation ([#826](https://github.com/Zephyruso/zashboard/issues/826)) ([2365175](https://github.com/Starfie1d1272/zashboard/commit/2365175ab619a7c8c7833c77a095147d771d9b16))
-* preserve glass effect during panel animation ([#828](https://github.com/Zephyruso/zashboard/issues/828)) ([b51d070](https://github.com/Starfie1d1272/zashboard/commit/b51d07099e0b18c0c5126cac22ed4e5e01291a1e))
+- 修复切换控制器后，旧的面板更新请求可能作用于新控制器的问题。
+- 修复运行时间超过 30 天时天数显示不完整的问题。
+- 修复 IPv6 控制器地址在 URL 和标签中的处理问题。
+- 修复移动端代理组面板的展开动画与玻璃效果异常。
 
-### Performance
+#### 说明
 
-* load secondary routes on demand ([7931e25](https://github.com/Starfie1d1272/zashboard/commit/7931e25f072227328775a2e83015e6e0651316aa))
+- 首个独立维护版本。依赖已移除的支持项的用户请在升级前确认兼容性；从原版迁移时，请核对控制器的面板下载地址，避免自动升级至其他面板。
 
-### Styles
+### English
 
-* distinguish switch on and off states with monochrome tracks ([eef1028](https://github.com/Starfie1d1272/zashboard/commit/eef1028540bbf7d0f42f071b233d5935a3bfa955))
+#### Changes
 
-### Refactor
+- Refocused development on Mihomo and Mihomo Smart. Removed support for the dae core and the HonkStats integration.
+- Overview is now displayed as a dedicated page by default. The previous layout can be restored in settings.
+- Automatic dashboard updates are enabled by default. Core updates are still checked automatically but installed manually. Existing settings take precedence.
+- Globe zoom now requires Ctrl (Command on macOS) while scrolling the mouse wheel, avoiding accidental zoom while scrolling the page.
+- Improved search history in Logs and Connections.
+- Secondary pages now load on demand, reducing resources required on initial load.
 
-* focus on the Mihomo and Smart backends and drop dae and Honk support ([17ddb8d](https://github.com/Starfie1d1272/zashboard/commit/17ddb8d0633ca03a8d35c8e223a6a0464a9f7b8b))
+#### Bug fixes
 
-### BREAKING CHANGES
+- Fixed earlier dashboard update requests potentially affecting a newly selected controller.
+- Fixed incomplete uptime display beyond 30 days.
+- Fixed handling of IPv6 controller addresses in URLs and labels.
+- Fixed mobile proxy-group expansion animations and glass effects during transitions.
 
-* dae is no longer supported. Use Mihomo Stable, Alpha or Smart.
+#### Notes
+
+- This is the first independently maintained release. Check compatibility before upgrading if you rely on removed integrations. When migrating from the original project, verify the controller's dashboard download URL to avoid updating to another dashboard.
 
 ## [3.30.0](https://github.com/Zephyruso/zashboard/compare/v3.29.1...v3.30.0) (2026-10-28)
 
