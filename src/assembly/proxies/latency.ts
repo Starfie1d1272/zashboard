@@ -2,9 +2,9 @@ import { driver } from '@/assembly/driver'
 import { IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE, SPEEDTEST_MODE } from '@/constant'
 import { isProxyGroup } from '@/helper'
 import { showNotification } from '@/helper/notification'
-import { notifyRequestError } from '@/helper/request-error'
 import { i18n } from '@/i18n'
 import { independentLatencyTest, IPv6test, speedtestMode, speedtestTimeout } from '@/store/settings'
+import axios from 'axios'
 import pLimit from 'p-limit'
 import { fetchProxies } from './actions'
 import {
@@ -19,6 +19,34 @@ import {
   proxyMap,
   speedtestUrlWithDefault,
 } from './state'
+
+// A Mihomo probe failure is a measurement, not evidence of a stopped controller.
+const latencyErrorKey = (error: unknown, group = false) => {
+  if (axios.isAxiosError(error)) {
+    const status = error.response?.status
+    if (!group && status === 503) return 'latencyNodeUnavailable'
+    if (!group && status === 504) return 'latencyNodeTimeout'
+    if (
+      group &&
+      status === 504 &&
+      error.response?.data?.message === 'get delay: all proxies timeout'
+    )
+      return 'latencyGroupUnavailable'
+    if (status === 401 || status === 403) return 'latencyControllerUnauthorized'
+    if (
+      status === 408 ||
+      status === 504 ||
+      error.code === 'ECONNABORTED' ||
+      error.code === 'ETIMEDOUT'
+    )
+      return 'latencyControllerTimeout'
+    if (status !== undefined) return 'latencyControllerRejected'
+  }
+  return 'latencyControllerUnavailable'
+}
+
+const isNodeProbeFailure = (key: string) =>
+  key === 'latencyNodeUnavailable' || key === 'latencyNodeTimeout'
 
 const testNodeLatency = (proxyName: string, url: string, timeout: number) => {
   const providerName = getProviderNameByProxy(proxyName)
@@ -59,23 +87,17 @@ export const proxyLatencyTest = async (
 ) => {
   try {
     await latencyTestForSingle(proxyName, url, timeout)
-  } catch {
-    showNotification({
-      content: 'testFailedTip',
-      params: {
-        name: getNameForNotification(proxyName, url),
-      },
-      type: 'alert-error',
-    })
+  } catch (error) {
+    showNotification({ content: latencyErrorKey(error), type: 'alert-error' })
   } finally {
-    await fetchProxies()
+    await fetchProxies().catch(() => {})
   }
 }
 
 const setHistory = (proxyName: string, delay: number, groupName?: string) => {
   const history = getHistoryByName(proxyName, groupName)
 
-  history.push({
+  history?.push({
     time: new Date().toISOString(),
     delay,
   })
@@ -93,6 +115,7 @@ const testLatencyOneByOneWithTip = async (
   const total = nodes.length
   let testDone = 0
   let testFailed = 0
+  let requestError: string | undefined
 
   await Promise.allSettled(
     nodes.map((name) =>
@@ -105,9 +128,14 @@ const testLatencyOneByOneWithTip = async (
           )
 
           setHistory(name, delay, groupName)
-        } catch {
-          testFailed++
-          setHistory(name, NOT_CONNECTED, groupName)
+        } catch (error) {
+          const key = latencyErrorKey(error)
+          if (isNodeProbeFailure(key)) {
+            testFailed++
+            setHistory(name, NOT_CONNECTED, groupName)
+          } else {
+            requestError ??= key
+          }
         } finally {
           testDone++
           showNotification({
@@ -127,6 +155,11 @@ const testLatencyOneByOneWithTip = async (
   )
 
   await fetchProxies().catch(() => {})
+
+  if (requestError) {
+    showNotification({ content: requestError, key: TIP_KEY + tipName, type: 'alert-error' })
+    return
+  }
 
   showNotification({
     content: 'testFinishedResultTip',
@@ -180,13 +213,17 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
   }
   try {
     await driver.proxies.testGroup(proxyGroupName, url, timeout)
-  } catch (e) {
-    notifyRequestError(e)
+  } catch (error) {
+    const key = latencyErrorKey(error, true)
+    if (key === 'latencyGroupUnavailable') {
+      await fetchProxies().catch(() => {})
+      for (const name of all) setHistory(name, NOT_CONNECTED, proxyGroupName)
+    }
+    showNotification({ content: key, type: 'alert-error' })
     return
-  } finally {
-    await fetchProxies()
   }
 
+  await fetchProxies().catch(() => {})
   const total = all.length
   const testFailed = all.filter(
     (name) => getLatencyByName(name, proxyGroupName) === NOT_CONNECTED,
