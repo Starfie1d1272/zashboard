@@ -1,0 +1,191 @@
+<template>
+  <DialogWrapper
+    v-model="open"
+    :title="$t('proxyOperationHistory')"
+    box-class="md:max-w-xl"
+  >
+    <div class="flex flex-col gap-3 text-sm">
+      <label class="flex cursor-pointer items-center justify-between gap-2">
+        <span class="font-medium">{{ $t('proxyOperationHistoryEnable') }}</span>
+        <input
+          v-model="proxyOperationHistoryEnabled"
+          class="toggle"
+          type="checkbox"
+        />
+      </label>
+      <p class="text-base-content/70 text-xs leading-relaxed">
+        {{ $t('proxyOperationHistoryScope') }}
+      </p>
+      <div class="flex flex-wrap gap-2">
+        <button
+          class="btn btn-sm"
+          :disabled="busy"
+          @click="load"
+        >
+          {{ $t('refresh') }}
+        </button>
+        <button
+          class="btn btn-sm"
+          :disabled="busy || !events.length"
+          @click="exportHistory"
+        >
+          {{ $t('proxyOperationHistoryExport') }}
+        </button>
+        <button
+          class="btn btn-sm btn-ghost text-error"
+          :disabled="busy"
+          @click="clearHistory"
+        >
+          {{ $t('proxyOperationHistoryClear') }}
+        </button>
+      </div>
+      <p
+        v-if="error || proxyOperationHistoryError"
+        role="alert"
+        class="text-error text-xs"
+      >
+        {{ $t('proxyOperationHistoryError') }}
+      </p>
+      <p
+        v-if="busy"
+        class="loading loading-spinner loading-sm"
+        role="status"
+      />
+      <p
+        v-else-if="!events.length"
+        class="text-base-content/60 py-6 text-center"
+      >
+        {{ $t('noData') }}
+      </p>
+      <template v-else>
+        <p class="text-base-content/60 text-xs">
+          {{
+            $t('proxyOperationHistoryCount', { shown: visibleEvents.length, total: events.length })
+          }}
+        </p>
+        <ul class="divide-base-content/10 divide-y">
+          <li
+            v-for="event in visibleEvents"
+            :key="event.id"
+            class="flex flex-col gap-1 py-3"
+          >
+            <div class="flex flex-wrap items-center justify-between gap-1">
+              <span class="font-medium break-all">{{ event.group }}</span>
+              <time
+                class="text-base-content/60 text-xs"
+                :datetime="event.timestamp"
+              >
+                {{ new Date(event.timestamp).toLocaleString() }}
+              </time>
+            </div>
+            <div class="flex flex-wrap items-center gap-2 break-all">
+              {{ event.before.now || '—' }} → {{ event.requested }}
+              <span
+                class="badge badge-sm"
+                :class="
+                  event.outcome === 'accepted'
+                    ? 'badge-success'
+                    : event.outcome === 'rejected'
+                      ? 'badge-error'
+                      : 'badge-warning'
+                "
+              >
+                {{ $t('proxyOperationOutcome.' + event.outcome) }}
+              </span>
+            </div>
+            <p class="text-base-content/70 text-xs break-all">
+              {{ $t('proxyOperationHistoryObserved') }}: {{ event.observed?.now || '—' }}
+              <template v-if="event.observed?.fixed">
+                · {{ $t('proxyOperationHistoryFixed') }}: {{ event.observed.fixed }}</template
+              >
+            </p>
+          </li>
+        </ul>
+      </template>
+    </div>
+  </DialogWrapper>
+</template>
+
+<script setup lang="ts">
+import DialogWrapper from '@/components/common/DialogWrapper.vue'
+import { showConfirmDialog } from '@/helper/confirm-dialog'
+import {
+  clearProxyOperationHistory,
+  proxyOperationHistoryEnabled,
+  proxyOperationHistoryError,
+  readProxyOperationHistory,
+  type ProxyOperationEvent,
+} from '@/store/proxy-operation-history'
+import { activeUuid } from '@/store/setup'
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+
+const open = defineModel<boolean>()
+const { t } = useI18n()
+const events = ref<ProxyOperationEvent[]>([])
+const busy = ref(false)
+const error = ref(false)
+const visibleEvents = computed(() => events.value.slice(-100).reverse())
+let request = 0
+
+const load = async () => {
+  const id = ++request
+  busy.value = true
+  error.value = false
+  try {
+    const result = await readProxyOperationHistory()
+    if (id === request) events.value = result
+  } catch {
+    if (id === request) error.value = true
+  } finally {
+    if (id === request) busy.value = false
+  }
+}
+
+watch([open, activeUuid], ([isOpen]) => {
+  events.value = []
+  if (isOpen) void load()
+  else request++
+})
+
+const exportHistory = async () => {
+  const id = ++request
+  busy.value = true
+  error.value = false
+  try {
+    const result = await readProxyOperationHistory()
+    if (id !== request || !open.value) return
+    events.value = result
+    if (!result.length) return
+    const content = result.map((event) => JSON.stringify(event)).join('\n') + '\n'
+    const url = URL.createObjectURL(new Blob([content], { type: 'application/x-ndjson' }))
+    const anchor = document.createElement('a')
+    anchor.href = url
+    anchor.download =
+      'zashboard-proxy-operations-' + new Date().toISOString().slice(0, 10) + '.jsonl'
+    anchor.click()
+    URL.revokeObjectURL(url)
+  } catch {
+    if (id === request) error.value = true
+  } finally {
+    if (id === request) busy.value = false
+  }
+}
+
+const clearHistory = async () => {
+  const { confirmed } = await showConfirmDialog({
+    message: t('proxyOperationHistoryClearConfirm'),
+    confirmButtonClass: 'btn-error',
+  })
+  if (!confirmed) return
+  busy.value = true
+  try {
+    await clearProxyOperationHistory()
+    proxyOperationHistoryError.value = false
+    await load()
+  } catch {
+    error.value = true
+    busy.value = false
+  }
+}
+</script>

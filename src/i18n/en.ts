@@ -306,6 +306,22 @@ const en = {
   displaySelectedNode: 'Show selected node',
   displayLatencyNumber: 'Show latency numbers',
   disconnectOnRuleDisable: 'Disconnect matching connections when a rule is disabled',
+  proxyOperationHistory: 'Proxy operation history',
+  proxyOperationHistoryEnable: 'Record selections on this browser',
+  proxyOperationHistoryScope:
+    'Only selections made here are recorded. Shows controller responses and observed group state, not actual traffic paths. History stays on this browser, is not synced and is trimmed to 30 days and 5,000 records when opened or recorded. Export includes the current backend only.',
+  proxyOperationHistoryExport: 'Export JSONL',
+  proxyOperationHistoryClear: 'Clear all local history',
+  proxyOperationHistoryClearConfirm: 'Clear operation history for all backends on this browser?',
+  proxyOperationHistoryError: 'Local history could not be read or saved.',
+  proxyOperationHistoryCount: 'Showing {shown} of {total} records',
+  proxyOperationHistoryObserved: 'Observed selection',
+  proxyOperationHistoryFixed: 'Fixed',
+  proxyOperationOutcome: {
+    accepted: 'Accepted',
+    rejected: 'Rejected',
+    unknown: 'Unknown',
+  },
   tipForFixed:
     'The current policy group is locked to the current node. Run a speed test to restore {type} behavior.',
   remoteAddress: 'Remote address',

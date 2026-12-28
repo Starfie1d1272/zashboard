@@ -309,6 +309,22 @@ const ru: LANG_MESSAGE = {
   displaySelectedNode: 'Отображать выбранный узел',
   displayLatencyNumber: 'Отображать задержку',
   disconnectOnRuleDisable: 'Разрывать соединения при отключении правила',
+  proxyOperationHistory: 'История операций с прокси',
+  proxyOperationHistoryEnable: 'Записывать выбор в этом браузере',
+  proxyOperationHistoryScope:
+    'Записываются только выборы в этом браузере, ответы контроллера и наблюдаемое состояние групп, а не фактические маршруты трафика. Хранится локально, без синхронизации; при открытии или записи — до 5000 записей за 30 дней. Экспорт только для текущего сервера.',
+  proxyOperationHistoryExport: 'Экспорт JSONL',
+  proxyOperationHistoryClear: 'Очистить всю локальную историю',
+  proxyOperationHistoryClearConfirm: 'Очистить историю операций всех серверов в этом браузере?',
+  proxyOperationHistoryError: 'Не удалось прочитать или сохранить историю.',
+  proxyOperationHistoryCount: 'Показано {shown} из {total} записей',
+  proxyOperationHistoryObserved: 'Наблюдаемый выбор',
+  proxyOperationHistoryFixed: 'Закреплён',
+  proxyOperationOutcome: {
+    accepted: 'Принято',
+    rejected: 'Отклонено',
+    unknown: 'Не подтверждено',
+  },
   tipForFixed:
     'Текущая стратегическая группа закреплена за текущим узлом. Нажмите «Тест скорости», чтобы восстановить поведение {type}.',
   remoteAddress: 'удалённый адрес',
