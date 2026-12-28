@@ -300,10 +300,10 @@ const zhTW: LANG_MESSAGE = {
   displaySelectedNode: '顯示選中節點',
   displayLatencyNumber: '顯示延遲數字',
   disconnectOnRuleDisable: '禁用規則時打斷連接',
-  proxyOperationHistory: '代理操作歷史',
+  proxyOperationHistory: '運行歷史',
   proxyOperationHistoryEnable: '記錄此瀏覽器的節點選擇',
   proxyOperationHistoryScope:
-    '僅記錄此處發起的選擇、控制器回應和後續觀察快照，不代表選擇的因果結果或實際流量路徑。記錄僅儲存在此瀏覽器，不同步；開啟或新增時清理至最近 30 天、最多 5000 筆。按已儲存的控制器綁定分別查看和匯出。',
+    '記錄此瀏覽器發起的選擇、控制器回應及其後的觀察，觀察不代表實際流量路徑。僅儲存在此瀏覽器，所有後端合計最多 90 天、5000 筆或 10 MiB。匯出保留原顯示名稱。',
   proxyOperationHistoryBinding: '控制器綁定',
   proxyOperationHistoryCurrentBinding: '目前綁定',
   proxyOperationHistoryPreviousBinding: '歷史綁定',
@@ -311,7 +311,9 @@ const zhTW: LANG_MESSAGE = {
   proxyOperationHistoryClear: '清除全部本機歷史',
   proxyOperationHistoryClearConfirm: '確定清除此瀏覽器中所有後端的代理操作歷史嗎？',
   proxyOperationHistoryError: '本機歷史讀取或儲存失敗。',
-  proxyOperationHistoryCount: '顯示 {total} 筆中的最近 {shown} 筆',
+  proxyOperationHistoryCount: '顯示第 {from}–{to} 筆，共 {total} 筆',
+  proxyOperationHistoryNewer: '較新',
+  proxyOperationHistoryOlder: '較早',
   proxyOperationHistoryObserved: '後續觀察到的選擇',
   proxyOperationHistoryFixed: '固定',
   proxyOperationOutcome: {

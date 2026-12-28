@@ -306,10 +306,10 @@ const en = {
   displaySelectedNode: 'Show selected node',
   displayLatencyNumber: 'Show latency numbers',
   disconnectOnRuleDisable: 'Disconnect matching connections when a rule is disabled',
-  proxyOperationHistory: 'Proxy operation history',
+  proxyOperationHistory: 'Runtime history',
   proxyOperationHistoryEnable: 'Record selections on this browser',
   proxyOperationHistoryScope:
-    'Only selections made here are recorded. Controller replies and later group snapshots do not prove a causal result or actual traffic path. Local only, no sync; trimmed to 30 days and 5,000 records on access or recording. View and export one saved controller binding at a time.',
+    'Records selections made in this browser. Controller replies and later observations are distinct from actual traffic. Kept locally for up to 90 days, 5,000 records or 10 MiB across all backends. JSONL exports include displayed names.',
   proxyOperationHistoryBinding: 'Controller binding',
   proxyOperationHistoryCurrentBinding: 'Current binding',
   proxyOperationHistoryPreviousBinding: 'Previous binding',
@@ -317,7 +317,9 @@ const en = {
   proxyOperationHistoryClear: 'Clear all local history',
   proxyOperationHistoryClearConfirm: 'Clear operation history for all backends on this browser?',
   proxyOperationHistoryError: 'Local history could not be read or saved.',
-  proxyOperationHistoryCount: 'Showing {shown} of {total} records',
+  proxyOperationHistoryCount: 'Showing {from}–{to} of {total} records',
+  proxyOperationHistoryNewer: 'Newer',
+  proxyOperationHistoryOlder: 'Older',
   proxyOperationHistoryObserved: 'Later observed selection',
   proxyOperationHistoryFixed: 'Fixed',
   proxyOperationOutcome: {

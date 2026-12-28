@@ -300,10 +300,10 @@ const zh: LANG_MESSAGE = {
   displaySelectedNode: '显示选中节点',
   displayLatencyNumber: '显示延迟数字',
   disconnectOnRuleDisable: '禁用规则时打断连接',
-  proxyOperationHistory: '代理操作历史',
+  proxyOperationHistory: '运行历史',
   proxyOperationHistoryEnable: '记录此浏览器的节点选择',
   proxyOperationHistoryScope:
-    '仅记录此处发起的选择、控制器应答和后续观察快照，不代表选择的因果结果或实际流量路径。记录仅保存在本浏览器，不同步；打开或新增时清理至最近 30 天、最多 5000 条。按已保存的控制器绑定分别查看和导出。',
+    '记录此浏览器发起的选择、控制器应答和后续观察，观察不代表实际流量路径。仅保存在本浏览器，所有后端合计最多 90 天、5000 条或 10 MiB。导出保留原显示名称。',
   proxyOperationHistoryBinding: '控制器绑定',
   proxyOperationHistoryCurrentBinding: '当前绑定',
   proxyOperationHistoryPreviousBinding: '历史绑定',
@@ -311,7 +311,9 @@ const zh: LANG_MESSAGE = {
   proxyOperationHistoryClear: '清空全部本地历史',
   proxyOperationHistoryClearConfirm: '确定清空此浏览器中所有后端的代理操作历史吗？',
   proxyOperationHistoryError: '本地历史读取或保存失败。',
-  proxyOperationHistoryCount: '显示 {total} 条中的最近 {shown} 条',
+  proxyOperationHistoryCount: '显示第 {from}–{to} 条，共 {total} 条',
+  proxyOperationHistoryNewer: '较新',
+  proxyOperationHistoryOlder: '较早',
   proxyOperationHistoryObserved: '后续观察到的选择',
   proxyOperationHistoryFixed: '固定',
   proxyOperationOutcome: {

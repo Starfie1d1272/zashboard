@@ -79,14 +79,36 @@
         {{ $t('noData') }}
       </p>
       <template v-else>
-        <p class="text-base-content/60 text-xs">
-          {{
-            $t('proxyOperationHistoryCount', {
-              shown: visibleEvents.length,
-              total: bindingEvents.length,
-            })
-          }}
-        </p>
+        <div class="flex flex-wrap items-center justify-between gap-2">
+          <p class="text-base-content/60 text-xs">
+            {{
+              $t('proxyOperationHistoryCount', {
+                from: page * PAGE_SIZE + 1,
+                to: page * PAGE_SIZE + visibleEvents.length,
+                total: bindingEvents.length,
+              })
+            }}
+          </p>
+          <div
+            v-if="lastPage > 0"
+            class="join"
+          >
+            <button
+              class="btn join-item btn-xs"
+              :disabled="page === 0"
+              @click="page--"
+            >
+              {{ $t('proxyOperationHistoryNewer') }}
+            </button>
+            <button
+              class="btn join-item btn-xs"
+              :disabled="page === lastPage"
+              @click="page++"
+            >
+              {{ $t('proxyOperationHistoryOlder') }}
+            </button>
+          </div>
+        </div>
         <ul class="divide-base-content/10 divide-y">
           <li
             v-for="event in visibleEvents"
@@ -164,7 +186,15 @@ const bindingEvents = computed(() =>
     (event) => event.bindingId === (selectedBinding.value || proxyOperationHistoryBinding.value),
   ),
 )
-const visibleEvents = computed(() => bindingEvents.value.slice(-100).reverse())
+const PAGE_SIZE = 100
+const page = ref(0)
+const lastPage = computed(() => Math.max(0, Math.ceil(bindingEvents.value.length / PAGE_SIZE) - 1))
+const visibleEvents = computed(() => {
+  const end = bindingEvents.value.length - page.value * PAGE_SIZE
+  return bindingEvents.value.slice(Math.max(0, end - PAGE_SIZE), end).reverse()
+})
+watch(selectedBinding, () => (page.value = 0))
+watch(lastPage, (last) => (page.value = Math.min(page.value, last)))
 let request = 0
 
 const load = async () => {
@@ -191,6 +221,7 @@ const load = async () => {
 
 watch([open, activeUuid, proxyOperationHistoryBinding], ([isOpen]) => {
   selectedBinding.value = ''
+  page.value = 0
   events.value = []
   if (isOpen) void load()
   else request++

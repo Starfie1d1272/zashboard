@@ -309,10 +309,10 @@ const ru: LANG_MESSAGE = {
   displaySelectedNode: 'Отображать выбранный узел',
   displayLatencyNumber: 'Отображать задержку',
   disconnectOnRuleDisable: 'Разрывать соединения при отключении правила',
-  proxyOperationHistory: 'История операций с прокси',
+  proxyOperationHistory: 'История работы',
   proxyOperationHistoryEnable: 'Записывать выбор в этом браузере',
   proxyOperationHistoryScope:
-    'Записываются только выборы здесь. Ответ контроллера и последующий снимок группы не доказывают причинный результат или фактический маршрут трафика. Локально, без синхронизации; при открытии или записи — до 5000 записей за 30 дней. Просмотр и экспорт отдельно для каждой привязки контроллера.',
+    'Записывается выбор в этом браузере. Ответ контроллера и последующее наблюдение не означают фактический маршрут трафика. Записи хранятся локально: до 90 дней, 5000 записей или 10 МиБ для всех серверов. Имена сохраняются при экспорте.',
   proxyOperationHistoryBinding: 'Привязка контроллера',
   proxyOperationHistoryCurrentBinding: 'Текущая привязка',
   proxyOperationHistoryPreviousBinding: 'Предыдущая привязка',
@@ -320,7 +320,9 @@ const ru: LANG_MESSAGE = {
   proxyOperationHistoryClear: 'Очистить всю локальную историю',
   proxyOperationHistoryClearConfirm: 'Очистить историю операций всех серверов в этом браузере?',
   proxyOperationHistoryError: 'Не удалось прочитать или сохранить историю.',
-  proxyOperationHistoryCount: 'Показано {shown} из {total} записей',
+  proxyOperationHistoryCount: 'Показано {from}–{to} из {total} записей',
+  proxyOperationHistoryNewer: 'Новее',
+  proxyOperationHistoryOlder: 'Старше',
   proxyOperationHistoryObserved: 'Последующий наблюдаемый выбор',
   proxyOperationHistoryFixed: 'Закреплён',
   proxyOperationOutcome: {

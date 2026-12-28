@@ -5,16 +5,20 @@ import { v4 as uuid } from 'uuid'
 import { computed, ref, watch } from 'vue'
 import { activeBackendHistoryBinding, activeUuid } from './setup'
 
-// Local consent must not be included in the dashboard settings sync/export.
+// Keep the recording preference on this browser, separate from settings sync/export.
 export const proxyOperationHistoryEnabled = useStorage(
   'cache/proxy-operation-history-enabled',
-  false,
+  true,
 )
 export const proxyOperationHistoryError = ref(false)
 const DB_NAME = 'proxy-operation-history'
 const STORE = 'events'
-const RETENTION_MS = 30 * 24 * 60 * 60 * 1000
+const TOTALS = 'totals'
+const TOTALS_KEY = 'events'
+const RETENTION_MS = 90 * 24 * 60 * 60 * 1000
 const MAX_EVENTS = 5000
+const MAX_BYTES = 10 * 1024 * 1024
+const encoder = new TextEncoder()
 
 export type ProxySelectionState = { now: string | null; fixed: string | null }
 export type SelectionOutcome = 'accepted' | 'rejected' | 'unknown'
@@ -38,24 +42,14 @@ export type ProxyOperationEvent = {
   observedAt: string | null
 }
 
-const safeLabel = (label: string): string => {
-  // Node/group names are display labels, not network addresses. Subscription labels
-  // are untrusted too: avoid retaining URL, address or credential-shaped labels.
-  if (
-    typeof label !== 'string' ||
-    /(?:[:][/][/]|www\.|@|(?:\d{1,3}\.){3}\d{1,3}|(?:[a-f\d]{0,4}:){2,}[a-f\d:]*|(?:[\da-z-]+\.)+[a-z]{2,}|(?:token|secret|password|passwd|api[-_ ]?key)\s*[:=]|[a-z\d+_/-]{32,})/i.test(
-      label,
-    )
-  ) {
-    return '[redacted]'
-  }
-  return label.slice(0, 160)
-}
-
 const selectionState = (proxy: Proxy): ProxySelectionState => ({
-  now: proxy.now ? safeLabel(proxy.now) : null,
-  fixed: proxy.fixed ? safeLabel(proxy.fixed) : null,
+  now: proxy.now || null,
+  fixed: proxy.fixed || null,
 })
+
+type HistoryTotals = { count: number; bytes: number }
+const emptyTotals = (): HistoryTotals => ({ count: 0, bytes: 0 })
+const eventBytes = (event: ProxyOperationEvent) => encoder.encode(JSON.stringify(event)).length + 1
 
 let historyGeneration = 0
 let backendGeneration = 0
@@ -71,13 +65,46 @@ watch([activeUuid, proxyOperationHistoryBinding], () => backendGeneration++, { f
 let database: Promise<IDBDatabase> | undefined
 const openDatabase = () => {
   database ??= new Promise<IDBDatabase>((resolve, reject) => {
-    const request = indexedDB.open(DB_NAME, 1)
-    request.onupgradeneeded = () => {
-      const store = request.result.createObjectStore(STORE, { keyPath: 'id' })
-      store.createIndex('timestamp', 'timestamp')
+    let blocked = false
+    const request = indexedDB.open(DB_NAME, 2)
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const db = request.result
+      const tx = request.transaction!
+      const events =
+        oldVersion === 0 ? db.createObjectStore(STORE, { keyPath: 'id' }) : tx.objectStore(STORE)
+      if (oldVersion === 0) events.createIndex('timestamp', 'timestamp')
+      events.createIndex('backendId', 'backendId')
+      const totals = db.createObjectStore(TOTALS)
+      const stats = emptyTotals()
+      const scan = events.openCursor()
+      scan.onsuccess = () => {
+        const cursor = scan.result
+        if (!cursor) {
+          totals.put(stats, TOTALS_KEY)
+          return
+        }
+        stats.count++
+        stats.bytes += eventBytes(cursor.value as ProxyOperationEvent)
+        cursor.continue()
+      }
     }
-    request.onsuccess = () => resolve(request.result)
+    request.onsuccess = () => {
+      const db = request.result
+      if (blocked) {
+        db.close()
+        return
+      }
+      db.onversionchange = () => {
+        db.close()
+        database = undefined
+      }
+      resolve(db)
+    }
     request.onerror = () => reject(request.error)
+    request.onblocked = () => {
+      blocked = true
+      reject(new Error('History database upgrade is blocked by another tab'))
+    }
   }).catch((error: unknown) => {
     database = undefined
     throw error
@@ -85,33 +112,78 @@ const openDatabase = () => {
   return database
 }
 
-const transaction = async (write: (store: IDBObjectStore) => void) => {
+type HistoryWrite =
+  | { kind: 'append' | 'update'; event: ProxyOperationEvent; recording: () => boolean }
+  | { kind: 'prune' }
+  | { kind: 'clear' }
+
+const mutateHistory = async (write: HistoryWrite) => {
   const db = await openDatabase()
   return new Promise<void>((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readwrite')
+    // Keep the byte/count budget atomic across updates and across open tabs.
+    const tx = db.transaction([STORE, TOTALS], 'readwrite')
     tx.oncomplete = () => resolve()
     tx.onabort = () => reject(tx.error)
-    write(tx.objectStore(STORE))
+    const events = tx.objectStore(STORE)
+    const totals = tx.objectStore(TOTALS)
+    if (write.kind === 'clear') {
+      events.clear()
+      totals.put(emptyTotals(), TOTALS_KEY)
+      return
+    }
+
+    const current = totals.get(TOTALS_KEY)
+    current.onsuccess = () => {
+      const stats = current.result as HistoryTotals
+      const prune = () => {
+        const cutoff = new Date(Date.now() - RETENTION_MS).toISOString()
+        const scan = events.index('timestamp').openCursor()
+        scan.onsuccess = () => {
+          const cursor = scan.result
+          if (
+            cursor &&
+            ((typeof cursor.key === 'string' && cursor.key < cutoff) ||
+              stats.count > MAX_EVENTS ||
+              stats.bytes > MAX_BYTES)
+          ) {
+            stats.count--
+            stats.bytes -= eventBytes(cursor.value as ProxyOperationEvent)
+            cursor.delete()
+            cursor.continue()
+          } else {
+            totals.put(stats, TOTALS_KEY)
+          }
+        }
+      }
+      if (write.kind === 'prune') {
+        prune()
+        return
+      }
+      if (!write.recording()) return
+      const size = eventBytes(write.event)
+      // A single oversized receipt should not erase the rest of the history.
+      if (size > MAX_BYTES) return
+      if (write.kind === 'append') {
+        events.add(write.event)
+        stats.count++
+        stats.bytes += size
+        prune()
+        return
+      }
+      const existing = events.get(write.event.id)
+      existing.onsuccess = () => {
+        // Never resurrect a receipt deleted by retention or by another tab.
+        if (!existing.result || !write.recording()) return
+        stats.bytes += size - eventBytes(existing.result as ProxyOperationEvent)
+        events.put(write.event)
+        prune()
+      }
+    }
   })
 }
 
-const cutoff = () => new Date(Date.now() - RETENTION_MS).toISOString()
-const prune = (store: IDBObjectStore) => {
-  const index = store.index('timestamp')
-  const expired = index.getAllKeys(IDBKeyRange.upperBound(cutoff(), true))
-  expired.onsuccess = () => {
-    expired.result.forEach((key) => store.delete(key))
-    const count = store.count()
-    count.onsuccess = () => {
-      if (count.result <= MAX_EVENTS) return
-      const oldest = index.getAllKeys(undefined, count.result - MAX_EVENTS)
-      oldest.onsuccess = () => oldest.result.forEach((key) => store.delete(key))
-    }
-  }
-}
-
-const save = (write: (store: IDBObjectStore) => void) =>
-  transaction(write).then(
+const save = (write: HistoryWrite) =>
+  mutateHistory(write).then(
     () => {
       proxyOperationHistoryError.value = false
     },
@@ -142,37 +214,23 @@ const beginSelection = (group: Proxy, requested: string) => {
     bindingId,
     source: 'dashboard',
     action: 'select',
-    group: safeLabel(group.name),
+    group: group.name,
     groupType: ['selector', 'fallback', 'urltest', 'smart'].includes(group.type.toLowerCase())
       ? group.type.toLowerCase()
       : 'other',
     before: selectionState(group),
-    requested: safeLabel(requested),
+    requested,
     outcome: 'unknown',
     reason: 'awaiting-response',
     observed: null,
     observedAt: null,
   }
-  const initial = event
-  let queued = save((store) => {
-    if (!recording()) return
-    store.add(initial)
-    prune(store)
-  })
+  let queued = save({ kind: 'append', event, recording })
   const update = (changes: Partial<ProxyOperationEvent>) => {
     if (!recording()) return
     event = { ...event, ...changes }
     const snapshot = event
-    queued = queued.then(() =>
-      save((store) => {
-        if (!recording()) return
-        // Never resurrect a receipt deleted by retention or by another tab.
-        const existing = store.get(snapshot.id)
-        existing.onsuccess = () => {
-          if (existing.result && recording()) store.put(snapshot)
-        }
-      }),
-    )
+    queued = queued.then(() => save({ kind: 'update', event: snapshot, recording }))
   }
   let settled = false
   return {
@@ -212,20 +270,17 @@ export const readProxyOperationHistory = async () => {
   const epoch = backendGeneration
   const id = backendId()
   if (!id || !proxyOperationHistoryBinding.value) return []
-  await transaction(prune)
+  await mutateHistory({ kind: 'prune' })
   const db = await openDatabase()
   const events = await new Promise<ProxyOperationEvent[]>((resolve, reject) => {
     const tx = db.transaction(STORE, 'readonly')
-    const request = tx
-      .objectStore(STORE)
-      .index('timestamp')
-      .getAll(IDBKeyRange.lowerBound(cutoff()))
+    const request = tx.objectStore(STORE).index('backendId').getAll(id)
     request.onsuccess = () => resolve(request.result as ProxyOperationEvent[])
     request.onerror = () => reject(request.error)
   })
   return epoch === backendGeneration && id === backendId()
     ? events
-        .filter((event) => event.backendId === id)
+        .sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id))
         .map((event) => ({
           ...event,
           bindingId: event.bindingId ?? event.backendId,
@@ -235,5 +290,5 @@ export const readProxyOperationHistory = async () => {
 
 export const clearProxyOperationHistory = () => {
   historyGeneration++
-  return transaction((store) => store.clear())
+  return mutateHistory({ kind: 'clear' })
 }
