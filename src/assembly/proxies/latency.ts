@@ -1,3 +1,4 @@
+import { ControllerRequestError } from '@/api/http'
 import { driver } from '@/assembly/driver'
 import { IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE, SPEEDTEST_MODE } from '@/constant'
 import { isProxyGroup } from '@/helper'
@@ -28,6 +29,10 @@ const testNodeLatency = (proxyName: string, url: string, timeout: number) => {
 
   return driver.proxies.testNode(proxyName, url, timeout)
 }
+
+const isNodeProbeFailure = (error: unknown) =>
+  error instanceof ControllerRequestError &&
+  (error.kind === 'node-unreachable' || error.kind === 'node-timeout')
 
 const boundedTimeout = (ms: number) =>
   Number.isFinite(ms) && ms > 0 ? Math.max(250, Math.min(30_000, Math.round(ms))) : 5000
@@ -63,8 +68,12 @@ export const proxyLatencyTest = async (proxyName: string, groupName?: string) =>
   try {
     const delay = await latencyTestForSingle(proxyName, url, speedtestTimeout.value)
     await fetchProxies().catch(() => {})
-    if (isValidDelay(delay)) setHistory(proxyName, delay, groupName)
+    setHistory(proxyName, isValidDelay(delay) ? delay : NOT_CONNECTED, groupName)
   } catch (error) {
+    if (isNodeProbeFailure(error)) {
+      await fetchProxies().catch(() => {})
+      setHistory(proxyName, NOT_CONNECTED, groupName)
+    }
     notifyRequestError(error)
   }
 }
@@ -94,6 +103,7 @@ const testLatencyOneByOneWithTip = async (
   const total = nodes.length
   let testDone = 0
   const results = new Map<string, number>()
+  let requestError: unknown
 
   await Promise.allSettled(
     nodes.map((name) =>
@@ -101,8 +111,9 @@ const testLatencyOneByOneWithTip = async (
         try {
           const delay = await latencyTestForSingle(name, url, speedtestTimeout.value)
           results.set(name, isValidDelay(delay) ? delay : NOT_CONNECTED)
-        } catch {
-          results.set(name, NOT_CONNECTED)
+        } catch (error) {
+          if (isNodeProbeFailure(error)) results.set(name, NOT_CONNECTED)
+          else requestError ??= error
         } finally {
           testDone++
           showNotification({
@@ -123,6 +134,10 @@ const testLatencyOneByOneWithTip = async (
 
   await fetchProxies().catch(() => {})
   for (const [name, delay] of results) setHistory(name, delay, groupName)
+  if (results.size !== total) {
+    notifyRequestError(requestError, TIP_KEY + tipName)
+    return
+  }
   const testFailed = [...results.values()].filter((delay) => !isValidDelay(delay)).length
 
   showNotification({
@@ -176,8 +191,14 @@ export const proxyGroupLatencyTest = async (proxyGroupName: string) => {
   let results: Record<string, number>
   try {
     results = await driver.proxies.testGroup(proxyGroupName, url, timeout)
-  } catch (e) {
-    notifyRequestError(e)
+  } catch (error) {
+    if (!(error instanceof ControllerRequestError && error.kind === 'group-unreachable')) {
+      notifyRequestError(error)
+      return
+    }
+    await fetchProxies().catch(() => {})
+    for (const name of all) setHistory(name, NOT_CONNECTED, proxyGroupName)
+    notifyRequestError(error)
     return
   }
 

@@ -138,7 +138,15 @@ axios.interceptors.request.use((config) => {
   return config
 })
 export type ControllerFailure =
-  'unauthorized' | 'timeout' | 'missing' | 'invalid' | 'network' | 'server'
+  | 'unauthorized'
+  | 'timeout'
+  | 'missing'
+  | 'invalid'
+  | 'network'
+  | 'server'
+  | 'node-unreachable'
+  | 'node-timeout'
+  | 'group-unreachable'
 
 export class ControllerRequestError extends Error {
   constructor(readonly kind: ControllerFailure) {
@@ -150,7 +158,22 @@ axios.interceptors.response.use(undefined, (error: unknown) => {
   let kind: ControllerFailure = 'network'
   if (axios.isAxiosError(error)) {
     const status = error.response?.status
-    if (status === 401 || status === 403) kind = 'unauthorized'
+    // These errors are normal probe results from Mihomo, not a failed controller.
+    // Keep only a closed category; never expose its URL, credentials or response text.
+    const path = error.config?.url?.split('?')[0] ?? ''
+    const nodeProbe =
+      /^\/proxies\/[^/]+\/delay$/.test(path) ||
+      /^\/providers\/proxies\/[^/]+\/[^/]+\/healthcheck$/.test(path)
+    const groupProbe = /^\/group\/[^/]+\/delay$/.test(path)
+    if (nodeProbe && status === 503) kind = 'node-unreachable'
+    else if (nodeProbe && status === 504) kind = 'node-timeout'
+    else if (
+      groupProbe &&
+      status === 504 &&
+      error.response?.data?.message === 'get delay: all proxies timeout'
+    )
+      kind = 'group-unreachable'
+    else if (status === 401 || status === 403) kind = 'unauthorized'
     else if (
       error.code === 'ECONNABORTED' ||
       error.code === 'ETIMEDOUT' ||

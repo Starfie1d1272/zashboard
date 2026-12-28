@@ -3,6 +3,12 @@ import { showNotification } from './notification'
 
 export const getRequestErrorMessage = (error?: unknown): string => {
   switch (error instanceof ControllerRequestError ? error.kind : undefined) {
+    case 'node-unreachable':
+      return 'latencyNodeUnavailable'
+    case 'node-timeout':
+      return 'latencyNodeTimeout'
+    case 'group-unreachable':
+      return 'latencyGroupUnavailable'
     case 'timeout':
       return 'controllerRequestTimeout'
     case 'unauthorized':
