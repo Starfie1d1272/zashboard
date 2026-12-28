@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"io"
 	"os"
 	"path/filepath"
 	"sort"
@@ -55,6 +56,30 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return nil, e
 	}
+	if b.URL != "" { // A reused config ID must never expose another controller's old journal.
+		marker := filepath.Join(dir, b.ID+".authority")
+		f, err := os.OpenFile(marker, os.O_EXCL|os.O_CREATE|os.O_WRONLY, 0600)
+		if err == nil {
+			_, we := f.WriteString(b.URL)
+			ce := f.Close()
+			if we != nil {
+				return nil, we
+			}
+			if ce != nil {
+				return nil, ce
+			}
+		} else if os.IsExist(err) {
+			raw, re := os.ReadFile(marker)
+			if re != nil {
+				return nil, re
+			}
+			if string(raw) != b.URL {
+				return nil, errors.New("journal authority changed: use a new stable ID or explicitly migrate the offline archive")
+			}
+		} else {
+			return nil, err
+		}
+	}
 	h := &history{id: b.ID, path: filepath.Join(dir, b.ID+".jsonl"), budget: max, secrets: []string{b.Secret, b.Read, b.Receipt}}
 	h.index()
 	f, e := os.Open(h.path)
@@ -70,7 +95,7 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 		return nil, e
 	}
 	h.size = st.Size()
-	if h.size > 2*max+4<<20 {
+	if h.size > 2*max+(4<<20) {
 		return nil, errors.New("journal exceeds safety ceiling; restore from backup or increase budget")
 	}
 	r := bufio.NewReader(f)
@@ -78,6 +103,9 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	for {
 		line, err := r.ReadBytes('\n')
 		if err != nil {
+			if err != io.EOF {
+				return nil, err
+			}
 			if len(line) > 0 {
 				if e = os.Truncate(h.path, good); e != nil {
 					return nil, e
@@ -87,7 +115,7 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 			break
 		}
 		var v row
-		if e = json.Unmarshal(line, &v); e != nil || v.Backend != b.ID {
+		if e = json.Unmarshal(line, &v); e != nil || v.Backend != b.ID || len(v.Observed) < 10 || v.ID == "" {
 			return nil, errors.New("invalid journal record")
 		}
 		h.rows = append(h.rows, v)
@@ -142,7 +170,7 @@ func (h *history) commit(out []row, ts string) error { // caller holds lock. Ins
 	seen := map[string]bool{}
 	for _, v := range out {
 		prev, exists := h.ids[v.ID]
-		if seen[v.ID] || (exists && bytes.Equal(encoded(prev.Data), encoded(v.Data))) {
+		if seen[v.ID] || (exists && (v.Kind != "operation" || bytes.Equal(encoded(prev.Data), encoded(v.Data)))) {
 			continue
 		}
 		if len(encoded(v)) > int(h.budget/3) {
@@ -258,7 +286,7 @@ func (h *history) compact(batch []row, ts string) error {
 	return nil
 }
 func (h *history) state(out *[]row, kind, key, ts string, d Data) {
-	if p, ok := h.last["k:"+digest(key)]; ok && bytes.Equal(encoded(p.Data), encoded(d)) {
+	if p, ok := h.last["k:"+digest(key)]; ok && bytes.Equal(encoded(p.Data), encoded(redact(d, h.secrets))) {
 		return
 	}
 	*out = append(*out, h.event(kind, ts, ts, key, d))

@@ -196,6 +196,36 @@ func TestJournalBudgetAndRetention(t *testing.T) {
 	}
 	t.Logf("2500 samples, 64KiB hard cap, final journal=%d bytes, retained rows=%d", h.size, len(h.rows))
 }
+func TestFreshnessDenominatorAndAuthority(t *testing.T) {
+	dir := t.TempDir()
+	b := Backend{ID: "device", URL: "http://127.0.0.1:9001"}
+	h, e := openHistory(dir, b, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	b.URL = "http://127.0.0.1:9002"
+	if _, e = openHistory(dir, b, 65536); e == nil {
+		t.Fatal("cross-device journal was accepted")
+	}
+	t0 := time.Now().UTC()
+	end := timestamp(t0)
+	late := timestamp(t0.Add(-15 * time.Minute))
+	var rows []row
+	rows = append(rows, h.event("provider", late, late, "p", Data{"provider": "airport", "members": []string{"a", "b", "c", "d"}}))
+	for _, v := range []struct {
+		n, target, at string
+		pass          bool
+	}{{"a", "https://ai.example", end, true}, {"b", "https://ai.example", end, false}, {"c", "https://ai.example", late, false}, {"d", "https://other.example", end, true}} {
+		rows = append(rows, h.event("health", v.at, end, v.n, Data{"node": v.n, "provider": "airport", "target": v.target, "success": v.pass}))
+	}
+	if e = h.commit(rows, end); e != nil {
+		t.Fatal(e)
+	}
+	r := h.diagnose("airport", "https://ai.example", end, 300)
+	if r["classification"] != "mixed_test_results" || r["failed"] != 1 || r["passed"] != 1 || len(r["unknown"].([]string)) != 2 {
+		t.Fatal(r)
+	}
+}
 func BenchmarkUnchangedPollEvidence(b *testing.B) {
 	h, _ := openHistory(b.TempDir(), Backend{ID: "measure"}, 8<<20)
 	ts := now()

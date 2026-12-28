@@ -139,7 +139,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if q.Has("limit") && e == nil {
 			limit, e = strconv.Atoi(q.Get("limit"))
 		}
-		if e != nil || limit < 1 || limit > 1000 || (from != "" && to != "" && from > to) {
+		if !slices.Contains([]string{"", "operation", "group", "health", "connection", "provider", "controller", "coverage", "summary"}, q.Get("kind")) || e != nil || limit < 1 || limit > 1000 || (from != "" && to != "" && from > to) {
 			fail(w, 400, "invalid_query")
 			return
 		}
