@@ -1,7 +1,7 @@
 name: Runtime recorder
 on:
   pull_request:
-    paths: ['recorder/**', '.github/workflows/recorder.yml']
+    paths: ['recorder/**', 'scripts/release_notes.py', 'test/test_release_notes.py', '.github/workflows/recorder.yml']
   push:
     tags: ['recorder-v*']
 permissions:
@@ -11,10 +11,17 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
           cache: false
+      - name: Validate recorder release notes
+        run: |
+          version=$(cd recorder && go run . version | cut -d' ' -f1)
+          python3 scripts/release_notes.py check "recorder-v$version"
       - working-directory: recorder
         run: go vet ./... && go test -race ./...
   publish:
@@ -25,6 +32,9 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+          fetch-depth: 0
       - uses: actions/setup-go@v6
         with:
           go-version: '1.26'
@@ -54,6 +64,9 @@ jobs:
             done
           done
           cd ../dist-recorder; sha256sum * > SHA256SUMS
-      - env:
+      - name: Publish matching recorder version
+        env:
           GH_TOKEN: ${{ github.token }}
-        run: gh release create "$GITHUB_REF_NAME" dist-recorder/* --verify-tag --title "$GITHUB_REF_NAME" --notes "Standalone local runtime recorder. Checksums, portable binaries and desktop setup packages." --latest=false
+        run: |
+          python3 scripts/release_notes.py release "$GITHUB_REF_NAME" > release-notes.md
+          gh release create "$GITHUB_REF_NAME" dist-recorder/* --verify-tag --title "$GITHUB_REF_NAME" --notes-file release-notes.md --latest=false
