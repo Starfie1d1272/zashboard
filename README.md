@@ -11,7 +11,7 @@
 
 [English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [开发指南](docs/development.md)
 
-Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题。
+Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题，并通过运行历史为 Agent 提供可核查的分析依据。
 
 日常用于 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native)（桌面/网关）与 [Cexing](https://github.com/Starfie1d1272/Cexing)（HarmonyOS）。
 
@@ -46,6 +46,14 @@ external-ui: ui
 - **连接**　拖动表格查看各列，右键复制单元格内容。可按来源、目标或规则筛选连接。
 - **概览**　查看实时流量、连接拓扑与 3D 地球，按需调整卡片顺序和可见性。
 - **外观**　切换主题、字体和布局。支持 PWA，可在支持的浏览器中添加到主屏幕。
+
+## 运行历史
+
+在概览设置旁点击「运行历史」，或从代理设置进入同一窗口。浏览器默认记录节点选择、解除固定、请求结果与随后观测，按控制器隔离并支持 JSONL 导出。
+
+需要在关闭面板后持续记录时，可通过 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) 配置记录器，或在能访问 Controller 的常驻设备上独立安装 [Recorder v1.0.0](https://github.com/Starfie1d1272/zashboard/releases/tag/recorder-v1.0.0)。按[安装与授权指南](recorder/README.md)核对发布包 SHA-256、确认系统权限并授予指定后端权限。标准 Mihomo 与 Smart 均无需修改内核。
+
+Agent 可以直接查询授权记录器，分析组和供应商的实际观测、测速目标、连接与采集覆盖情况，不必手动复制历史。持续记录需要常驻记录器和明确的连接采集范围；断联、缺失样本及过期结果不会伪装为成功或失败。详见[运行历史配置](docs/configuration.md#运行历史浏览器记录)。
 
 ## 项目来源与维护范围
 

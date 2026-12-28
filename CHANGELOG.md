@@ -1,5 +1,21 @@
 # Changelog
 
+## [3.32.0](https://github.com/Starfie1d1272/zashboard/compare/v3.31.1...v3.32.0) (2026-12-28)
+
+### Features
+
+* open Runtime history beside Overview settings or from proxy settings; browser history records selection and unpin operations by default, with bounded retention and JSONL export
+* optionally connect the standalone [Runtime history recorder v1.0.0](https://github.com/Starfie1d1272/zashboard/releases/tag/recorder-v1.0.0) for history beyond browser sessions, showing device observations, operation receipts, collection coverage and filters
+* query the authorized recorder directly from an agent for historical analysis, including exact-target provider diagnostics and daily summaries; no core modification or open dashboard is required
+
+### Bug Fixes
+
+* distinguish unmeasured and stale latency from confirmed failure; do not substitute generic results for a selected test target or treat gateway errors as node failures
+* preserve group pins during latency tests and provide an explicit release action with subsequent controller readback
+* isolate runtime history and recorder authorizations by controller, exclude authorization from portable settings, and retain undelivered receipts until acknowledged
+
+The optional recorder requires an explicit installation and authorized controller binding. The browser continues to work without it. Observations and retention depend on the controller, collector availability and storage budget; they do not prove the actual egress or application availability.
+
 ## [3.31.1](https://github.com/Starfie1d1272/zashboard/compare/v3.31.0...v3.31.1) (2026-12-23)
 
 ### Features
