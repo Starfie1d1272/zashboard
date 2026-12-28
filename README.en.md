@@ -11,7 +11,7 @@
 
 [简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
 
-Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile.
+Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile, with runtime history that provides evidence for agent-assisted analysis.
 
 Used daily with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) (desktop/gateway) and [Cexing](https://github.com/Starfie1d1272/Cexing) (HarmonyOS).
 
@@ -49,6 +49,14 @@ If your controller still points to another dashboard, turn off automatic UI upda
 - Arrange the overview cards, including the 3D globe and traffic charts. Customize the theme, fonts and layout, or install the PWA on your home screen.
 
 To select a controller explicitly, open `/#/setup?protocol=http&hostname=127.0.0.1&port=9090`. Optional parameters include `secondaryPath`, `label`, `secret`, `disableUpgradeCore=1` and `disableTunMode=1`. Enter secrets in the form to keep them out of browser history.
+
+## Runtime history
+
+Open Runtime history beside Overview settings or from proxy settings. Browser recording is on by default for selection and unpin requests, their outcomes and subsequent observations, with per-controller isolation and JSONL export.
+
+For history beyond browser sessions, configure the recorder through [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native), or install the standalone [Recorder v1.0.0](https://github.com/Starfie1d1272/zashboard/releases/tag/recorder-v1.0.0) on an always-on host that can reach the controller. Follow the [installation and authorization guide](recorder/README.md), verify the SHA-256 checksums and confirm the required OS and controller permissions. Neither stock Mihomo nor Smart requires a modified core.
+
+An agent can query authorized records directly, including observed group/provider state, exact-target latency, connections and collection coverage, without copying history from the dashboard. Persistent history requires the recorder to be running; connection capture has an explicit scope. Missing or stale evidence is not treated as either a success or failure.
 
 ## Build from source
 
