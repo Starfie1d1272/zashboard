@@ -1,0 +1,230 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"flag"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"os/signal"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"time"
+)
+
+func main() {
+	if e := cmd(os.Args[1:], os.Stdout); e != nil {
+		fmt.Fprintln(os.Stderr, "zashboard-recorder:", e)
+		os.Exit(1)
+	}
+}
+func cmd(args []string, out io.Writer) error {
+	if len(args) == 0 {
+		return errors.New("expected init, add, pair, serve, query or version")
+	}
+	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	p := f.String("config", defaultPath(), "private Recorder configuration")
+	id := f.String("id", "", "stable backend ID")
+	u := f.String("url", "", "Controller base (add), Recorder base (query)")
+	sec := f.String("secret-env", "", "environment variable holding Controller secret")
+	tok := f.String("token-env", "", "environment variable holding read-only token")
+	connections := f.Bool("connections", false, "record connection metadata for the authorized device scope")
+	origin := f.String("origin", "", "exact dashboard origin")
+	kind := f.String("kind", "", "event kind")
+	from := f.String("from", "", "RFC3339 start")
+	to := f.String("to", "", "RFC3339 end")
+	limit := f.Int("limit", 100, "page size")
+	cur := f.String("cursor", "", "opaque next cursor")
+	budget := f.Int64("budget", 32<<20, "per backend storage ceiling in bytes")
+	interval := f.Int("interval", 30, "passive poll interval, seconds")
+	listen := f.String("listen", addr, "loopback listener")
+	base := f.String("public-base", "", "explicit HTTPS reverse proxy endpoint of this Recorder")
+	if e := f.Parse(args[1:]); e != nil {
+		return e
+	}
+	if f.NArg() != 0 {
+		return errors.New("unexpected positional argument")
+	}
+	if args[0] == "version" {
+		fmt.Fprintln(out, "1.0.0 (protocol v1)")
+		return nil
+	}
+	if args[0] == "init" {
+		if _, e := os.Stat(*p); e == nil {
+			return errors.New("configuration already exists (not overwritten)")
+		} else if !os.IsNotExist(e) {
+			return e
+		}
+		host, _ := os.Hostname()
+		return save(*p, Config{Version: 1, Collector: host, Listen: *listen, PublicBase: *base, Interval: *interval, Budget: *budget})
+	}
+	var c Config
+	var e error
+	if args[0] != "query" || *u == "" {
+		c, e = readConfig(*p)
+		if e != nil {
+			return e
+		}
+	}
+	switch args[0] {
+	case "add":
+		v, e := safeURL(*u)
+		if e != nil {
+			return e
+		}
+		if !validID.MatchString(*id) {
+			return errors.New("invalid stable backend ID")
+		}
+		secret := ""
+		if *sec != "" {
+			var ok bool
+			secret, ok = os.LookupEnv(*sec)
+			if !ok || secret == "" {
+				return errors.New("secret environment variable is missing")
+			}
+		}
+		for _, b := range c.Backends {
+			if b.ID == *id && b.URL == v {
+				if (secret != "" && b.Secret != secret) || (*connections && !b.Connections) {
+					return errors.New("existing binding differs; edit private configuration explicitly, then restart")
+				}
+				return nil
+			}
+			if b.URL == v || b.ID == *id {
+				return errors.New("duplicate Controller or conflicting backend ID")
+			}
+		}
+		c.Backends = append(c.Backends, Backend{ID: *id, URL: v, Secret: secret, Read: token(), Receipt: token(), Connections: *connections})
+		return save(*p, c)
+	case "pair":
+		if !browserOrigin(*origin) {
+			return errors.New("expected exact HTTPS or loopback origin")
+		}
+		for i, b := range c.Backends {
+			if b.ID != *id {
+				continue
+			}
+			if !slices.Contains(b.Origins, *origin) {
+				c.Backends[i].Origins = append(b.Origins, *origin)
+				if e = save(*p, c); e != nil {
+					return e
+				}
+			}
+			baseURL := c.PublicBase
+			if baseURL == "" {
+				baseURL = "http://" + c.Listen
+			}
+			return json.NewEncoder(out).Encode(Data{"version": 1, "baseUrl": baseURL, "backendId": b.ID, "readToken": b.Read, "receiptToken": b.Receipt, "controllerUrl": b.URL})
+		}
+		return errors.New("unknown backend")
+	case "serve":
+		return serve(*p, c)
+	case "query":
+		if !validID.MatchString(*id) {
+			return errors.New("invalid stable backend ID")
+		}
+		var t, v string
+		if *u == "" {
+			if *tok != "" {
+				return errors.New("--token-env requires --url")
+			}
+			b, e := backend(c, *id)
+			if e != nil {
+				return e
+			}
+			v = "http://" + c.Listen
+			t = b.Read
+		} else {
+			var suppliedConfig bool
+			f.Visit(func(x *flag.Flag) {
+				if x.Name == "config" {
+					suppliedConfig = true
+				}
+			})
+			if suppliedConfig {
+				return errors.New("--url is mutually exclusive with --config")
+			}
+			v, e = safeURL(*u)
+			if e != nil {
+				return e
+			}
+			parsed, _ := url.Parse(v)
+			if parsed.Scheme != "https" && parsed.Hostname() != "localhost" && !net.ParseIP(parsed.Hostname()).IsLoopback() {
+				return errors.New("remote read tokens require HTTPS")
+			}
+			t = os.Getenv(*tok)
+			if t == "" {
+				return errors.New("read token environment variable missing")
+			}
+		}
+		q := url.Values{}
+		for k, s := range map[string]string{"kind": *kind, "from": *from, "to": *to, "limit": fmt.Sprint(*limit), "cursor": *cur} {
+			if s != "" {
+				q.Set(k, s)
+			}
+		}
+		r, e := http.NewRequest("GET", v+"/v1/backends/"+*id+"/history?"+q.Encode(), nil)
+		if e != nil {
+			return errors.New("invalid request")
+		}
+		r.Header.Set("Authorization", "Bearer "+t)
+		res, e := transport.Do(r)
+		if e != nil {
+			return errors.New("recorder unreachable")
+		}
+		defer res.Body.Close()
+		if res.StatusCode != 200 {
+			return fmt.Errorf("recorder returned HTTP %d", res.StatusCode)
+		}
+		_, e = io.Copy(out, res.Body)
+		return e
+	default:
+		return errors.New("unknown command")
+	}
+}
+func serve(path string, c Config) error {
+	listener, e := net.Listen("tcp", c.Listen)
+	if e != nil {
+		return e
+	}
+	defer listener.Close()
+	dir := filepath.Join(filepath.Dir(path), "history")
+	m := map[string]*history{}
+	for _, b := range c.Backends {
+		h, e := openHistory(dir, b, c.Budget)
+		if e != nil {
+			return e
+		}
+		m[b.ID] = h
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
+	defer cancel()
+	var wg sync.WaitGroup
+	for _, b := range c.Backends {
+		wg.Add(1)
+		go func(b Backend) { defer wg.Done(); m[b.ID].run(ctx, b, c.Interval) }(b)
+	}
+	server := http.Server{Handler: service{c, path, m}, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second, WriteTimeout: 15 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 16384}
+	go func() {
+		<-ctx.Done()
+		ctx2, done := context.WithTimeout(context.Background(), 3*time.Second)
+		defer done()
+		server.Shutdown(ctx2)
+	}()
+	e = server.Serve(listener)
+	cancel()
+	wg.Wait()
+	if e == http.ErrServerClosed {
+		return nil
+	}
+	return e
+}
+
+var _ = strings.Builder{}

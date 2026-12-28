@@ -1,0 +1,315 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
+	"encoding/json"
+	"errors"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+type Data = map[string]any
+type Event struct {
+	ID       string `json:"id"`
+	Backend  string `json:"backendId"`
+	Kind     string `json:"kind"`
+	At       string `json:"at"`
+	Observed string `json:"observedAt"`
+	Source   string `json:"source"`
+	Data     Data   `json:"data"`
+	Key      string `json:"-"`
+}
+type row struct {
+	Event
+	Key string `json:"key,omitempty"`
+}
+type stream struct {
+	State  string `json:"state"`
+	At     string `json:"at,omitempty"`
+	Reason string `json:"reason,omitempty"`
+}
+type history struct {
+	sync.Mutex
+	id, path      string
+	budget, size  int64
+	rows          []row
+	last          map[string]row
+	ids           map[string]row
+	streams       map[string]stream
+	pollAt, day   string
+	oldestDropped string
+	storageError  bool
+}
+
+func digest(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:12]) }
+func encoded(v any) []byte   { b, _ := json.Marshal(v); return b }
+func openHistory(dir string, b Backend, max int64) (*history, error) {
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		return nil, e
+	}
+	h := &history{id: b.ID, path: filepath.Join(dir, b.ID+".jsonl"), budget: max}
+	h.index()
+	f, e := os.Open(h.path)
+	if os.IsNotExist(e) {
+		return h, nil
+	}
+	if e != nil {
+		return nil, e
+	}
+	defer f.Close()
+	st, e := f.Stat()
+	if e != nil {
+		return nil, e
+	}
+	h.size = st.Size()
+	if h.size > 2*max+4<<20 {
+		return nil, errors.New("journal exceeds safety ceiling; restore from backup or increase budget")
+	}
+	r := bufio.NewReader(f)
+	var good int64
+	for {
+		line, err := r.ReadBytes('\n')
+		if err != nil {
+			if len(line) > 0 {
+				if e = os.Truncate(h.path, good); e != nil {
+					return nil, e
+				}
+				h.size = good
+			}
+			break
+		}
+		var v row
+		if e = json.Unmarshal(line, &v); e != nil || v.Backend != b.ID {
+			return nil, errors.New("invalid journal record")
+		}
+		h.rows = append(h.rows, v)
+		h.track(v)
+		good += int64(len(line))
+	}
+	return h, nil
+}
+func (h *history) index() {
+	h.last = map[string]row{}
+	h.ids = map[string]row{}
+	h.streams = map[string]stream{}
+	for _, r := range h.rows {
+		h.track(r)
+	}
+}
+func (h *history) track(r row) {
+	h.ids[r.ID] = r
+	if r.Key != "" {
+		h.last[r.Key] = r
+	}
+	if r.Kind == "coverage" {
+		s, _ := r.Data["stream"].(string)
+		state, _ := r.Data["state"].(string)
+		reason, _ := r.Data["reason"].(string)
+		h.streams[s] = stream{state, r.Observed, reason}
+	}
+	if r.Kind == "summary" {
+		if end, _ := r.Data["detailDroppedThrough"].(string); end > h.oldestDropped {
+			h.oldestDropped = end
+		}
+	}
+}
+func (h *history) event(kind, at, observed, key string, d Data) row {
+	if at == "" {
+		at = observed
+	}
+	source := "controller-sample"
+	if kind == "coverage" || kind == "summary" {
+		source = "recorder"
+	}
+	id := digest(h.id + "|" + kind + "|" + key + "|" + at + "|" + string(encoded(d)))
+	return row{Event: Event{ID: id, Backend: h.id, Kind: kind, At: at, Observed: observed, Source: source, Data: d}, Key: key}
+}
+func (h *history) commit(out []row, ts string) error { // caller holds lock. Inspect disk failures, never claim a stored event before the write.
+	var buf bytes.Buffer
+	var batch []row
+	seen := map[string]bool{}
+	for _, v := range out {
+		prev, exists := h.ids[v.ID]
+		if seen[v.ID] || (exists && bytes.Equal(encoded(prev.Data), encoded(v.Data))) {
+			continue
+		}
+		if len(encoded(v)) > int(h.budget/3) {
+			continue
+		}
+		seen[v.ID] = true
+		batch = append(batch, v)
+		buf.Write(encoded(v))
+		buf.WriteByte('\n')
+	}
+	if len(batch) == 0 && h.day == ts[:10] {
+		return nil
+	}
+	if h.size+int64(buf.Len()) > h.budget || h.day != ts[:10] {
+		return h.compact(batch, ts)
+	}
+	f, e := os.OpenFile(h.path, os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0600)
+	if e != nil {
+		return e
+	}
+	_, e = f.Write(buf.Bytes())
+	ce := f.Close()
+	if e != nil {
+		return e
+	}
+	if ce != nil {
+		return ce
+	}
+	h.size += int64(buf.Len())
+	for _, v := range batch {
+		h.rows = append(h.rows, v)
+		h.track(v)
+	}
+	return nil
+}
+func (h *history) compact(batch []row, ts string) error {
+	all := append(append([]row{}, h.rows...), batch...)
+	t, _ := time.Parse(time.RFC3339Nano, ts)
+	detail := timestamp(t.Add(-7 * 24 * time.Hour))
+	summaryCut := timestamp(t.Add(-90 * 24 * time.Hour))
+	type agg struct {
+		count   int
+		through string
+		counts  map[string]int
+	}
+	sums := map[string]*agg{}
+	var keep []row
+	var used int64
+	seen := map[string]bool{}
+	for i := len(all) - 1; i >= 0; i-- {
+		v := all[i]
+		if seen[v.ID] {
+			continue
+		}
+		seen[v.ID] = true
+		if v.Observed < summaryCut {
+			continue
+		}
+		d := v.Observed[:10]
+		a := sums[d]
+		if a == nil {
+			a = &agg{counts: map[string]int{}}
+			sums[d] = a
+		}
+		if v.Kind == "summary" {
+			var counts map[string]int
+			_ = json.Unmarshal(encoded(v.Data["counts"]), &counts)
+			for k, n := range counts {
+				a.counts[k] += n
+				a.count += n
+			}
+			if s, _ := v.Data["detailDroppedThrough"].(string); s > a.through {
+				a.through = s
+			}
+			continue
+		}
+		n := int64(len(encoded(v)) + 1)
+		if v.Observed >= detail && used+n <= h.budget*3/4 {
+			keep = append(keep, v)
+			used += n
+			continue
+		}
+		a.counts[v.Kind]++
+		a.count++
+		if v.Observed > a.through {
+			a.through = v.Observed
+		}
+	}
+	for d, a := range sums {
+		if a.count == 0 {
+			continue
+		}
+		v := h.event("summary", d+"T00:00:00.000000000Z", a.through, "", Data{"counts": a.counts, "detailDroppedThrough": a.through})
+		keep = append(keep, v)
+	}
+	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Observed < keep[j].Observed })
+	var data bytes.Buffer
+	for _, v := range keep {
+		data.Write(encoded(v))
+		data.WriteByte('\n')
+	}
+	for int64(data.Len()) > h.budget && len(keep) > 0 {
+		data.Next(len(encoded(keep[0])) + 1)
+		keep = keep[1:]
+	}
+	if e := replace(h.path, data.Bytes()); e != nil {
+		return e
+	}
+	h.rows = keep
+	h.size = int64(data.Len())
+	h.day = ts[:10]
+	h.index()
+	return nil
+}
+func (h *history) state(out *[]row, kind, key, ts string, d Data) {
+	if p, ok := h.last[key]; ok && bytes.Equal(encoded(p.Data), encoded(d)) {
+		return
+	}
+	*out = append(*out, h.event(kind, ts, ts, key, d))
+}
+func (h *history) setStream(out *[]row, name, state, reason, ts string) {
+	d := Data{"stream": name, "state": state}
+	if reason != "" {
+		d["reason"] = reason
+	}
+	h.state(out, "coverage", "coverage:"+name, ts, d)
+	h.streams[name] = stream{state, ts, reason}
+}
+func (h *history) page(from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
+	h.Lock()
+	defer h.Unlock()
+	list := make([]Event, 0)
+	for _, v := range h.ids {
+		if (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) {
+			continue
+		}
+		match := true
+		for k, val := range filters {
+			if val != "" && v.Data[k] != val {
+				match = false
+				break
+			}
+		}
+		if match {
+			list = append(list, v.Event)
+		}
+	}
+	sort.Slice(list, func(i, j int) bool {
+		if list[i].Observed == list[j].Observed {
+			return list[i].ID > list[j].ID
+		}
+		return list[i].Observed > list[j].Observed
+	})
+	if cursor != "" {
+		parts := strings.Split(cursor, "~")
+		if len(parts) != 2 {
+			return nil, errors.New("invalid cursor")
+		}
+		index := sort.Search(len(list), func(i int) bool {
+			return list[i].Observed < parts[0] || (list[i].Observed == parts[0] && list[i].ID < parts[1])
+		})
+		list = list[index:]
+	}
+	next := ""
+	if len(list) > limit {
+		list = list[:limit]
+		r := list[limit-1]
+		next = r.Observed + "~" + r.ID
+	}
+	st := map[string]stream{}
+	for k, v := range h.streams {
+		st[k] = v
+	}
+	return Data{"version": 1, "events": list, "nextCursor": next, "coverage": Data{"lastPollAt": h.pollAt, "streams": st, "detailDroppedThrough": h.oldestDropped, "storageError": h.storageError, "connectionsSampled": true}}, nil
+}
