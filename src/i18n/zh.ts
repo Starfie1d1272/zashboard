@@ -303,7 +303,7 @@ const zh: LANG_MESSAGE = {
   proxyOperationHistory: '运行历史',
   proxyOperationHistoryEnable: '记录此浏览器的节点选择',
   proxyOperationHistoryScope:
-    '记录此浏览器发起的选择、控制器应答和后续观察，观察不代表实际流量路径。仅保存在本浏览器，所有后端合计最多 90 天、5000 条或 10 MiB。导出保留原显示名称。',
+    '记录此浏览器发起的选择、控制器应答和后续观察，观察不代表实际流量路径。仅保存在本浏览器，所有后端合计最多 90 天、5000 条或 10 MiB。除明确凭据外，导出保留原显示名称。',
   proxyOperationHistoryBinding: '控制器绑定',
   proxyOperationHistoryCurrentBinding: '当前绑定',
   proxyOperationHistoryPreviousBinding: '历史绑定',

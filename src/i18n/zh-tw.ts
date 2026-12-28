@@ -303,7 +303,7 @@ const zhTW: LANG_MESSAGE = {
   proxyOperationHistory: '運行歷史',
   proxyOperationHistoryEnable: '記錄此瀏覽器的節點選擇',
   proxyOperationHistoryScope:
-    '記錄此瀏覽器發起的選擇、控制器回應及其後的觀察，觀察不代表實際流量路徑。僅儲存在此瀏覽器，所有後端合計最多 90 天、5000 筆或 10 MiB。匯出保留原顯示名稱。',
+    '記錄此瀏覽器發起的選擇、控制器回應及其後的觀察，觀察不代表實際流量路徑。僅儲存在此瀏覽器，所有後端合計最多 90 天、5000 筆或 10 MiB。除明確憑據外，匯出保留原顯示名稱。',
   proxyOperationHistoryBinding: '控制器綁定',
   proxyOperationHistoryCurrentBinding: '目前綁定',
   proxyOperationHistoryPreviousBinding: '歷史綁定',

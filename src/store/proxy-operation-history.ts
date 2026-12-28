@@ -42,9 +42,18 @@ export type ProxyOperationEvent = {
   observedAt: string | null
 }
 
+const omitLabelCredentials = (label: string) =>
+  label
+    // Only remove an explicit credential, not the URL's destination or the name.
+    .replace(/(\b[a-z][a-z\d+.-]*:\/\/)[^/?#\s]+@/gi, '$1[redacted]@')
+    .replace(
+      /(^|[?#&;,\s(\[])(password|passwd|secret|token|access[_-]?token|refresh[_-]?token|client[_-]?secret|api[_-]?key)(\s*=\s*)("[^"\r\n]*"|'[^'\r\n]*'|[^\s&#,;)\]]+)/gi,
+      '$1$2$3[redacted]',
+    )
+
 const selectionState = (proxy: Proxy): ProxySelectionState => ({
-  now: proxy.now || null,
-  fixed: proxy.fixed || null,
+  now: proxy.now ? omitLabelCredentials(proxy.now) : null,
+  fixed: proxy.fixed ? omitLabelCredentials(proxy.fixed) : null,
 })
 
 type HistoryTotals = { count: number; bytes: number }
@@ -214,12 +223,12 @@ const beginSelection = (group: Proxy, requested: string) => {
     bindingId,
     source: 'dashboard',
     action: 'select',
-    group: group.name,
+    group: omitLabelCredentials(group.name),
     groupType: ['selector', 'fallback', 'urltest', 'smart'].includes(group.type.toLowerCase())
       ? group.type.toLowerCase()
       : 'other',
     before: selectionState(group),
-    requested,
+    requested: omitLabelCredentials(requested),
     outcome: 'unknown',
     reason: 'awaiting-response',
     observed: null,

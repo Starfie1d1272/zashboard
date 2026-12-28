@@ -309,7 +309,7 @@ const en = {
   proxyOperationHistory: 'Runtime history',
   proxyOperationHistoryEnable: 'Record selections on this browser',
   proxyOperationHistoryScope:
-    'Records selections made in this browser. Controller replies and later observations are distinct from actual traffic. Kept locally for up to 90 days, 5,000 records or 10 MiB across all backends. JSONL exports include displayed names.',
+    'Records selections made in this browser. Controller replies and later observations are distinct from actual traffic. Kept locally for up to 90 days, 5,000 records or 10 MiB across all backends. JSONL exports include displayed names, except explicit credentials.',
   proxyOperationHistoryBinding: 'Controller binding',
   proxyOperationHistoryCurrentBinding: 'Current binding',
   proxyOperationHistoryPreviousBinding: 'Previous binding',
