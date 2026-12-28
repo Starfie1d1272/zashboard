@@ -38,6 +38,8 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	}
 	membershipState := "observed"
 	switch {
+	case h.storageError:
+		membershipState = "journal_unavailable"
 	case membership.Data["membershipIncomplete"] == true:
 		membershipState = "incomplete"
 	case membership.ID == "":
@@ -98,7 +100,7 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	for s, r := range streams {
 		coverage[s] = Data{"state": r.Data["state"], "at": r.Observed, "reason": r.Data["reason"]}
 	}
-	return Data{"version": 1, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": len(names), "membershipState": membershipState, "membershipObservedAt": membership.Observed, "passed": ok, "failed": bad, "unknown": unknown, "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
+	return Data{"version": 1, "storageError": h.storageError, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": len(names), "membershipState": membershipState, "membershipObservedAt": membership.Observed, "passed": ok, "failed": bad, "unknown": unknown, "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
 }
 func jsonUnmarshalStrings(v any, out *[]string) bool {
 	switch a := v.(type) {

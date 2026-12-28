@@ -194,6 +194,15 @@ func TestJournalBudgetAndRetention(t *testing.T) {
 	if e != nil || len(rows["events"].([]Event)) == 0 || h.oldestDropped == "" {
 		t.Fatalf("missing retention evidence")
 	}
+	found := false
+	for _, v := range h.rows {
+		if v.Kind == "summary" && len(encoded(v.Data["healthResults"])) > 10 {
+			found = true
+		}
+	}
+	if !found {
+		t.Fatal("lost outcome summaries")
+	}
 	t.Logf("2500 samples, 64KiB hard cap, final journal=%d bytes, retained rows=%d", h.size, len(h.rows))
 }
 func TestFreshnessDenominatorAndAuthority(t *testing.T) {
@@ -286,6 +295,11 @@ func TestLossAndProviderRemovalAreNotNegativeMeasurements(t *testing.T) {
 	if e = h.commit([]row{v}, ts); e != nil {
 		t.Fatal(e)
 	}
+	h.storageError = true
+	if got := h.diagnose("A", "https://test.invalid", now(), 300); got["classification"] != "insufficient_membership_coverage" || got["storageError"] != true {
+		t.Fatal("uncommitted observation confirmed", got)
+	}
+	h.storageError = false
 	if h.streams["journal"].Reason != "record_size_limit" {
 		t.Fatal("invisible loss")
 	}

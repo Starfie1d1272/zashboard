@@ -139,7 +139,8 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 		put(d, "target", target)
 		key := string(encoded([]string{name, providerName, target}))
 		v := h.event("health", at, ts, key, d)
-		if h.oldestDropped != "" && at <= h.oldestDropped {
+		_, seriesPreviouslyObserved := h.last["k:"+digest(key)]
+		if seriesPreviouslyObserved && h.healthFloor != "" && at <= h.healthFloor {
 			return
 		}
 		*out = append(*out, v)
@@ -160,7 +161,6 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 	}
 }
 func (h *history) poll(ctx context.Context, b Backend) {
-	ts := now()
 	var ver struct {
 		Version       string
 		Meta, Premium bool
@@ -172,6 +172,7 @@ func (h *history) poll(ctx context.Context, b Backend) {
 	if b.Connections {
 		outcomes["connections"] = get(ctx, b, "/connections", &conns)
 	}
+	ts := now() // receipt watermark: never timestamp a response before it arrived
 	if outcomes["version"] == "" && ver.Version == "" {
 		outcomes["version"] = "missing_version"
 	}

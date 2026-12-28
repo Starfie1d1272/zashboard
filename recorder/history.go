@@ -47,6 +47,7 @@ type history struct {
 	streams       map[string]stream
 	pollAt, day   string
 	oldestDropped string
+	healthFloor   string
 	storageError  bool
 	secrets       []string
 }
@@ -145,6 +146,9 @@ func (h *history) track(r row) {
 		h.streams[s] = stream{state, r.Observed, reason}
 	}
 	if r.Kind == "summary" {
+		if t, _ := r.Data["healthDroppedThrough"].(string); t > h.healthFloor {
+			h.healthFloor = t
+		}
 		if end, _ := r.Data["detailDroppedThrough"].(string); end > h.oldestDropped {
 			h.oldestDropped = end
 		}
@@ -230,11 +234,28 @@ func (h *history) compact(batch []row, ts string) error {
 	detail := timestamp(t.Add(-7 * 24 * time.Hour))
 	summaryCut := timestamp(t.Add(-90 * 24 * time.Hour))
 	type agg struct {
-		count   int
-		through string
-		counts  map[string]int
+		dayRollup
+		healthThrough string
+		count         int
+		through       string
+		counts        map[string]int
 	}
 	sums := map[string]*agg{}
+	// Protect sparse action, membership and failure evidence before noisy traffic.
+	pinned := map[string]int64{}
+	reserve := int64(0)
+	for i := len(all) - 1; i >= 0; i-- {
+		v := all[i]
+		if v.Observed < detail || !important(v) || pinned[v.ID] != 0 {
+			continue
+		}
+		n := int64(len(encoded(v)) + 1)
+		if reserve+n <= h.budget/4 {
+			pinned[v.ID] = n
+			reserve += n
+		}
+	}
+
 	var keep []row
 	var used int64
 	seen := map[string]bool{}
@@ -254,6 +275,12 @@ func (h *history) compact(batch []row, ts string) error {
 			sums[d] = a
 		}
 		if v.Kind == "summary" {
+			a.ingest(v)
+			if v.Data["healthDroppedThrough"] != nil {
+				if cut, _ := v.Data["healthDroppedThrough"].(string); cut > a.healthThrough {
+					a.healthThrough = cut
+				}
+			}
 			var counts map[string]int
 			_ = json.Unmarshal(encoded(v.Data["counts"]), &counts)
 			for k, n := range counts {
@@ -266,10 +293,17 @@ func (h *history) compact(batch []row, ts string) error {
 			continue
 		}
 		n := int64(len(encoded(v)) + 1)
-		if v.Observed >= detail && used+n <= h.budget*3/4 {
+		if saved := pinned[v.ID]; saved > 0 {
+			reserve -= saved
+		}
+		if v.Observed >= detail && used+n <= h.budget*3/4-reserve {
 			keep = append(keep, v)
 			used += n
 			continue
+		}
+		a.ingest(v)
+		if v.Kind == "health" && v.At > a.healthThrough {
+			a.healthThrough = v.At
 		}
 		a.counts[v.Kind]++
 		a.count++
@@ -281,7 +315,10 @@ func (h *history) compact(batch []row, ts string) error {
 		if a.count == 0 {
 			continue
 		}
-		v := h.event("summary", d+"T00:00:00.000000000Z", a.through, "", Data{"counts": a.counts, "detailDroppedThrough": a.through})
+		data := Data{"counts": a.counts, "detailDroppedThrough": a.through}
+		put(data, "healthDroppedThrough", a.healthThrough)
+		a.finish(data)
+		v := h.event("summary", d+"T00:00:00.000000000Z", a.through, "", data)
 		keep = append(keep, v)
 	}
 	sort.SliceStable(keep, func(i, j int) bool { return keep[i].Observed < keep[j].Observed })
