@@ -2,7 +2,7 @@ import { getSyncedSettings } from '@/assembly/storage'
 import { useStorage } from '@/composables/use-storage'
 import { showConfirmDialog } from '@/helper/confirm-dialog'
 import { showNotification } from '@/helper/notification'
-import { applyDashboardSettingsToStorage } from '@/helper/utils'
+import { applyDashboardSettingsToStorage, dashboardSettingsOnly } from '@/helper/utils'
 import { i18n } from '@/i18n'
 import { isEmpty } from 'lodash'
 const IMPORT_SETTINGS_URL_KEY = 'config/import-settings-url'
@@ -76,7 +76,7 @@ export const syncSettingsFromCore = async ({
   confirm?: boolean
   preserveAutoSyncSetting?: boolean
 } = {}) => {
-  const data = await getSyncedSettings()
+  const data = dashboardSettingsOnly(await getSyncedSettings())
 
   if (!data || isEmpty(data)) {
     return false
@@ -139,18 +139,16 @@ export const importSettingsFromUrl = async ({
     errorHandler()
     return false
   }
-  let settings: Record<string, unknown> = {}
+  let settings: Record<string, string>
   try {
-    settings = await res.json()
+    settings = dashboardSettingsOnly(await res.json())
   } catch {
     errorHandler()
     return false
   }
 
-  if (!settings) {
-    errorHandler()
-    return false
-  }
+  if (!settings[IMPORT_SETTINGS_URL_KEY]) delete settings[IMPORT_SETTINGS_URL_KEY]
+  if (isEmpty(settings)) return false
 
   const newHash = await calculateSettingsHash(settings)
 
@@ -171,12 +169,7 @@ export const importSettingsFromUrl = async ({
   })
   autoImportSettingsHash.value = newHash
 
-  for (const key in settings) {
-    if (key === IMPORT_SETTINGS_URL_KEY && !settings[key]) {
-      continue
-    }
-    localStorage.setItem(key, settings[key] as string)
-  }
+  applyDashboardSettingsToStorage(settings)
   location.reload()
   return true
 }

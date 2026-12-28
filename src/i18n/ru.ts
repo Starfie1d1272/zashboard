@@ -339,7 +339,10 @@ const ru: LANG_MESSAGE = {
   runtimeRecorderManaged:
     'Управляйте записью на устройстве. Отключение удаляет только авторизацию браузера.',
   runtimeDisconnect: 'Отключить браузер',
-  runtimeBackendMismatch: 'Recorder не соответствует выбранному контроллеру.',
+  runtimeBackendMismatch:
+    'Recorder не соответствует выбранному контроллеру. Используйте новую ссылку авторизации.',
+  runtimeReconnect: 'Подключить заново',
+  runtimeDeviceDeliveryPending: 'Не отправлено на устройство',
   runtimeAuthorizationFailed: 'Авторизация отклонена или истекла.',
   runtimeInvalidPairing: 'Недействительная авторизация или ответ Recorder.',
   runtimeRecorderUnreachable: 'Не удалось подключиться к Recorder.',

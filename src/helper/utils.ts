@@ -42,11 +42,22 @@ export const getDashboardSettingsFromStorage = () => {
   return settings
 }
 
-export const applyDashboardSettingsToStorage = (settings: Record<string, unknown>) => {
-  for (const key in settings) {
-    if (key.startsWith('config/')) {
-      localStorage.setItem(key, settings[key] as string)
-    }
+// Only the settings namespace is portable. Setup identities, Recorder
+// authorizations, and other runtime caches cannot be established by import.
+export const dashboardSettingsOnly = (data: unknown): Record<string, string> => {
+  if (!data || typeof data !== 'object' || Array.isArray(data)) return {}
+  return Object.fromEntries(
+    Object.entries(data).flatMap(([key, value]) =>
+      key.startsWith('config/') && ['string', 'number', 'boolean'].includes(typeof value)
+        ? [[key, String(value)]]
+        : [],
+    ),
+  )
+}
+
+export const applyDashboardSettingsToStorage = (settings: unknown) => {
+  for (const [key, value] of Object.entries(dashboardSettingsOnly(settings))) {
+    localStorage.setItem(key, value)
   }
 }
 

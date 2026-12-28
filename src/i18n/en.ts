@@ -336,7 +336,10 @@ const en = {
   runtimeRecorderManaged:
     'Manage recording and retention on the device. Disconnecting here only removes this browser’s authorization.',
   runtimeDisconnect: 'Disconnect this browser',
-  runtimeBackendMismatch: 'Recorder does not match the selected controller.',
+  runtimeBackendMismatch:
+    'Recorder does not match the selected controller. Pair again with a new authorization link.',
+  runtimeReconnect: 'Pair again',
+  runtimeDeviceDeliveryPending: 'Not yet sent to the device recorder',
   runtimeAuthorizationFailed: 'Authorization was rejected or expired.',
   runtimeInvalidPairing: 'Invalid recorder authorization or response.',
   runtimeRecorderUnreachable: 'Could not access the recorder.',

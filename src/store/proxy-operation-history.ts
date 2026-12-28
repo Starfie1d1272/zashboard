@@ -2,6 +2,7 @@ import {
   activeRecorder,
   RecorderError,
   sendRecorderReceipt,
+  verifyActiveRecorder,
   type BrowserOperationReceipt,
 } from '@/assembly/runtime-history-recorder'
 import { useStorage } from '@/composables/use-storage'
@@ -339,26 +340,40 @@ const readStoredHistory = async (): Promise<StoredEvent[]> => {
     : []
 }
 
-export const readProxyOperationHistory = async (): Promise<ProxyOperationEvent[]> =>
-  (await readStoredHistory()).map((stored) => {
-    const event = { ...stored }
-    delete event.delivery
-    return event
-  })
+export type BrowserHistoryEvent = ProxyOperationEvent & { deviceDeliveryPending?: boolean }
+
+export const readProxyOperationHistory = async (): Promise<BrowserHistoryEvent[]> =>
+  (await readStoredHistory()).map(({ delivery, ...event }) => ({
+    ...event,
+    ...(delivery && delivery.acknowledged !== receiptStamp(event)
+      ? { deviceDeliveryPending: true }
+      : {}),
+  }))
 
 let deliveryTimer: ReturnType<typeof setTimeout> | undefined
 let flushing = false
 const blockedReceipts = new Set<string>()
 let needsDelivery = false
+let retryAttempt = 0
+const RETRY_LIMIT = 5
+
+const queueRecorderDelivery = (delay = 500) => {
+  if (deliveryTimer) clearTimeout(deliveryTimer)
+  deliveryTimer = setTimeout(() => void flushRecorderReceipts(), delay)
+}
 
 export const scheduleRecorderReceipts = () => {
-  if (!activeRecorder.value || !proxyOperationHistoryEnabled.value) return
+  retryAttempt = 0
+  if (!activeRecorder.value || !proxyOperationHistoryEnabled.value) {
+    if (deliveryTimer) clearTimeout(deliveryTimer)
+    deliveryTimer = undefined
+    return
+  }
   if (flushing) {
     needsDelivery = true
     return
   }
-  if (deliveryTimer) clearTimeout(deliveryTimer)
-  deliveryTimer = setTimeout(() => void flushRecorderReceipts(), 500)
+  queueRecorderDelivery()
 }
 
 const flushRecorderReceipts = async () => {
@@ -371,6 +386,7 @@ const flushRecorderReceipts = async () => {
     historyGeneration === generation &&
     activeRecorder.value === recorder
   flushing = true
+  let retry = false
 
   try {
     const pending = (await readStoredHistory()).filter(
@@ -380,6 +396,10 @@ const flushRecorderReceipts = async () => {
         event.delivery.acknowledged !== receiptStamp(event) &&
         !blockedReceipts.has(event.id + ':' + receiptStamp(event)),
     )
+    if (!pending.length || !isCurrent()) return
+    // Owner aliases can be revoked independently of the receipt token. Check
+    // that this controller is still authorized before delivering any pending data.
+    await verifyActiveRecorder(recorder)
     // Limit replay work per tick. Unacknowledged receipts stay in the bounded
     // local store and are retried when the browser reconnects or opens history.
     for (const event of pending.slice(0, 50)) {
@@ -405,6 +425,7 @@ const flushRecorderReceipts = async () => {
         }
         throw reason
       }
+      retryAttempt = 0
       await mutateHistory({
         kind: 'ack',
         event: {
@@ -415,13 +436,17 @@ const flushRecorderReceipts = async () => {
       })
     }
     if (pending.length > 50 && isCurrent()) needsDelivery = true
-  } catch {
-    // A Recorder outage must not block changing proxies or replace local history.
+  } catch (reason) {
+    // Temporary loss or an unconfirmed ACK can retry without another action.
+    // Invalid authorization or controller binding must never be retried blindly.
+    retry = reason instanceof RecorderError && reason.kind === 'unreachable'
   } finally {
     flushing = false
     if (needsDelivery) {
       needsDelivery = false
       scheduleRecorderReceipts()
+    } else if (retry && isCurrent() && retryAttempt < RETRY_LIMIT) {
+      queueRecorderDelivery(1000 * 2 ** ++retryAttempt)
     }
   }
 }

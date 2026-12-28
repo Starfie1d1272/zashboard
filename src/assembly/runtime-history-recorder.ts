@@ -341,7 +341,18 @@ export type BrowserOperationReceipt = {
   observedAt?: string
 }
 
-export const sendRecorderReceipt = (binding: SavedRecorder, receipt: BrowserOperationReceipt) => {
+export const sendRecorderReceipt = async (
+  binding: SavedRecorder,
+  receipt: BrowserOperationReceipt,
+) => {
   ensureMatchingController(binding, activeControllerUrl.value)
-  return request(binding.baseUrl, binding.backendId, '/operations', binding.receiptToken, receipt)
+  const response = await request(
+    binding.baseUrl,
+    binding.backendId,
+    '/operations',
+    binding.receiptToken,
+    receipt,
+  )
+  const ack = record(await response.json().catch(() => undefined))
+  if (ack?.id !== receipt.id || ack.stored !== true) throw new RecorderError('unreachable')
 }

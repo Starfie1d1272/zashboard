@@ -146,6 +146,11 @@
                 >
                   {{ $t('proxyOperationOutcome.' + event.outcome) }}
                 </span>
+                <span
+                  v-if="event.deviceDeliveryPending"
+                  class="badge badge-ghost badge-sm"
+                  >{{ $t('runtimeDeviceDeliveryPending') }}</span
+                >
               </div>
               <p class="text-base-content/70 text-xs break-all">
                 {{ $t('proxyOperationHistoryObserved') }}: {{ event.observed?.now || '—' }}
@@ -170,7 +175,7 @@ import {
   proxyOperationHistoryError,
   proxyOperationHistoryBinding,
   readProxyOperationHistory,
-  type ProxyOperationEvent,
+  type BrowserHistoryEvent,
 } from '@/store/proxy-operation-history'
 import { activeUuid } from '@/store/setup'
 import { computed, ref, watch } from 'vue'
@@ -180,7 +185,7 @@ import RecorderHistory from './RecorderHistory.vue'
 const open = defineModel<boolean>()
 const deviceVisible = ref(false)
 const { t } = useI18n()
-const events = ref<ProxyOperationEvent[]>([])
+const events = ref<BrowserHistoryEvent[]>([])
 const busy = ref(false)
 const error = ref(false)
 const selectedBinding = ref('')

@@ -28,13 +28,13 @@
         </button>
       </div>
       <button
-        v-else-if="connection"
+        v-else-if="connection && !showPair"
         class="btn btn-xs"
         type="button"
         :disabled="busy"
-        @click="load()"
+        @click="requiresPairing ? (showPair = true) : load()"
       >
-        {{ $t('refresh') }}
+        {{ $t(requiresPairing ? 'runtimeReconnect' : 'refresh') }}
       </button>
       <button
         v-else-if="!showPair"
@@ -331,6 +331,10 @@ const deviceVisible = computed(
   () => props.open && status.value === 'ready' && mode.value === 'device',
 )
 watch(deviceVisible, (visible) => emit('device', visible), { immediate: true })
+
+const requiresPairing = computed(
+  () => error.value === 'backend-mismatch' || error.value === 'unauthorized',
+)
 
 const statusLabel = computed(() => {
   if (status.value === 'ready') return 'runtimeRecorderConnected'
