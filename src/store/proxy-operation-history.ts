@@ -2,8 +2,8 @@ import { useStorage } from '@/composables/use-storage'
 import type { Proxy } from '@/types'
 import axios from 'axios'
 import { v4 as uuid } from 'uuid'
-import { ref, watch } from 'vue'
-import { activeBackend, activeUuid } from './setup'
+import { computed, ref, watch } from 'vue'
+import { activeBackendHistoryBinding, activeUuid } from './setup'
 
 // Local consent must not be included in the dashboard settings sync/export.
 export const proxyOperationHistoryEnabled = useStorage(
@@ -25,6 +25,7 @@ export type ProxyOperationEvent = {
   id: string
   timestamp: string
   backendId: string
+  bindingId: string
   source: 'dashboard'
   action: 'select'
   group: string
@@ -59,13 +60,13 @@ const selectionState = (proxy: Proxy): ProxySelectionState => ({
 let historyGeneration = 0
 let backendGeneration = 0
 watch(proxyOperationHistoryEnabled, () => historyGeneration++, { flush: 'sync' })
-watch(activeBackend, () => backendGeneration++, { flush: 'sync' })
-
-const backendId = () => {
-  const id = activeUuid.value
-  // Normal backends use generated UUIDs; the native host uses a stable local ID.
-  return /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|ohos-local)$/i.test(id) ? id : ''
-}
+const validId = (id: string) =>
+  /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|ohos-local)$/i.test(id) ? id : ''
+const backendId = () => validId(activeUuid.value)
+export const proxyOperationHistoryBinding = computed(() =>
+  validId(activeBackendHistoryBinding.value),
+)
+watch([activeUuid, proxyOperationHistoryBinding], () => backendGeneration++, { flush: 'sync' })
 
 let database: Promise<IDBDatabase> | undefined
 const openDatabase = () => {
@@ -124,16 +125,21 @@ const save = (write: (store: IDBObjectStore) => void) =>
 // Storage failure must never delay or fail proxy operations.
 const beginSelection = (group: Proxy, requested: string) => {
   const id = backendId()
-  if (!proxyOperationHistoryEnabled.value || !id) return
+  const bindingId = proxyOperationHistoryBinding.value
+  if (!proxyOperationHistoryEnabled.value || !id || !bindingId) return
   const epoch = historyGeneration
   const backendEpoch = backendGeneration
-  const sameBackend = () => backendEpoch === backendGeneration && id === backendId()
+  const sameBackend = () =>
+    backendEpoch === backendGeneration &&
+    id === backendId() &&
+    bindingId === proxyOperationHistoryBinding.value
   const recording = () => proxyOperationHistoryEnabled.value && epoch === historyGeneration
   let event: ProxyOperationEvent = {
     schemaVersion: 1,
     id: uuid(),
     timestamp: new Date().toISOString(),
     backendId: id,
+    bindingId,
     source: 'dashboard',
     action: 'select',
     group: safeLabel(group.name),
@@ -205,7 +211,7 @@ export const beginProxySelection = (group: Proxy, requested: string) => {
 export const readProxyOperationHistory = async () => {
   const epoch = backendGeneration
   const id = backendId()
-  if (!id) return []
+  if (!id || !proxyOperationHistoryBinding.value) return []
   await transaction(prune)
   const db = await openDatabase()
   const events = await new Promise<ProxyOperationEvent[]>((resolve, reject) => {
@@ -218,7 +224,12 @@ export const readProxyOperationHistory = async () => {
     request.onerror = () => reject(request.error)
   })
   return epoch === backendGeneration && id === backendId()
-    ? events.filter((event) => event.backendId === id)
+    ? events
+        .filter((event) => event.backendId === id)
+        .map((event) => ({
+          ...event,
+          bindingId: event.bindingId ?? event.backendId,
+        }))
     : []
 }
 

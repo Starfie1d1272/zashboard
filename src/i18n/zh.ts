@@ -303,13 +303,16 @@ const zh: LANG_MESSAGE = {
   proxyOperationHistory: '代理操作历史',
   proxyOperationHistoryEnable: '记录此浏览器的节点选择',
   proxyOperationHistoryScope:
-    '仅记录此处发起的选择、控制器应答和刷新后观察到的策略组状态，不代表实际流量路径。记录仅保存在本浏览器，不同步；打开历史或新增记录时清理至最近 30 天、最多 5000 条。导出仅包含当前后端。',
+    '仅记录此处发起的选择、控制器应答和后续观察快照，不代表选择的因果结果或实际流量路径。记录仅保存在本浏览器，不同步；打开或新增时清理至最近 30 天、最多 5000 条。按已保存的控制器绑定分别查看和导出。',
+  proxyOperationHistoryBinding: '控制器绑定',
+  proxyOperationHistoryCurrentBinding: '当前绑定',
+  proxyOperationHistoryPreviousBinding: '历史绑定',
   proxyOperationHistoryExport: '导出 JSONL',
   proxyOperationHistoryClear: '清空全部本地历史',
   proxyOperationHistoryClearConfirm: '确定清空此浏览器中所有后端的代理操作历史吗？',
   proxyOperationHistoryError: '本地历史读取或保存失败。',
   proxyOperationHistoryCount: '显示 {total} 条中的最近 {shown} 条',
-  proxyOperationHistoryObserved: '观察到的选择',
+  proxyOperationHistoryObserved: '后续观察到的选择',
   proxyOperationHistoryFixed: '固定',
   proxyOperationOutcome: {
     accepted: '已受理',

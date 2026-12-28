@@ -309,13 +309,16 @@ const en = {
   proxyOperationHistory: 'Proxy operation history',
   proxyOperationHistoryEnable: 'Record selections on this browser',
   proxyOperationHistoryScope:
-    'Only selections made here are recorded. Shows controller responses and observed group state, not actual traffic paths. History stays on this browser, is not synced and is trimmed to 30 days and 5,000 records when opened or recorded. Export includes the current backend only.',
+    'Only selections made here are recorded. Controller replies and later group snapshots do not prove a causal result or actual traffic path. Local only, no sync; trimmed to 30 days and 5,000 records on access or recording. View and export one saved controller binding at a time.',
+  proxyOperationHistoryBinding: 'Controller binding',
+  proxyOperationHistoryCurrentBinding: 'Current binding',
+  proxyOperationHistoryPreviousBinding: 'Previous binding',
   proxyOperationHistoryExport: 'Export JSONL',
   proxyOperationHistoryClear: 'Clear all local history',
   proxyOperationHistoryClearConfirm: 'Clear operation history for all backends on this browser?',
   proxyOperationHistoryError: 'Local history could not be read or saved.',
   proxyOperationHistoryCount: 'Showing {shown} of {total} records',
-  proxyOperationHistoryObserved: 'Observed selection',
+  proxyOperationHistoryObserved: 'Later observed selection',
   proxyOperationHistoryFixed: 'Fixed',
   proxyOperationOutcome: {
     accepted: 'Accepted',

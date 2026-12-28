@@ -5,7 +5,10 @@ import { v4 as uuid } from 'uuid'
 import { computed, ref } from 'vue'
 import { sourceIPLabelList } from './settings'
 
-type LegacyBackend = Omit<Backend, 'type'> & { type?: string }
+type LegacyBackend = Omit<Backend, 'type'> & {
+  type?: string
+  operationHistoryBinding?: string
+}
 
 // Keep entries from other backends intact for users sharing storage with older builds.
 const storedBackends = useStorage<LegacyBackend[]>('setup/api-list', [])
@@ -13,8 +16,13 @@ export const backendList = computed(() =>
   storedBackends.value
     .filter((item) => !item.type || item.type === 'clash')
     .map((item): Backend => {
-      if (item.type === 'clash' && !('singboxChannel' in item)) return item as Backend
-      return { ...omit(item, 'singboxChannel'), type: 'clash' }
+      if (
+        item.type === 'clash' &&
+        !('singboxChannel' in item) &&
+        !('operationHistoryBinding' in item)
+      )
+        return item as Backend
+      return { ...omit(item, 'singboxChannel', 'operationHistoryBinding'), type: 'clash' }
     }),
 )
 
@@ -26,6 +34,13 @@ if (activeUuid.value && !backendList.value.some((item) => item.uuid === activeUu
 export const activeBackend = computed(() =>
   backendList.value.find((backend) => backend.uuid === activeUuid.value),
 )
+
+// The same profile UUID may be reassigned to a different controller. Keep the
+// opaque history binding in the same saved entry, not a second address/secret map.
+export const activeBackendHistoryBinding = computed(() => {
+  const profile = storedBackends.value.find((item) => item.uuid === activeUuid.value)
+  return profile ? (profile.operationHistoryBinding ?? profile.uuid) : ''
+})
 
 export const setActiveBackend = (uuid: string) => {
   activeUuid.value = uuid
@@ -83,12 +98,22 @@ export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
   return id
 }
 
+const newHistoryBinding = () => uuid()
+
 export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
   const index = storedBackends.value.findIndex((end) => end.uuid === uuid)
   if (index !== -1) {
+    const previous = storedBackends.value[index]
+    const reassigned = (['protocol', 'host', 'port', 'secondaryPath', 'password'] as const).some(
+      (field) => (previous[field] ?? '') !== (backend[field] ?? ''),
+    )
+    const operationHistoryBinding = reassigned
+      ? newHistoryBinding()
+      : previous.operationHistoryBinding
     storedBackends.value[index] = {
       ...backend,
       uuid,
+      ...(operationHistoryBinding ? { operationHistoryBinding } : {}),
     }
   }
 }

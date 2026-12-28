@@ -312,13 +312,16 @@ const ru: LANG_MESSAGE = {
   proxyOperationHistory: 'История операций с прокси',
   proxyOperationHistoryEnable: 'Записывать выбор в этом браузере',
   proxyOperationHistoryScope:
-    'Записываются только выборы в этом браузере, ответы контроллера и наблюдаемое состояние групп, а не фактические маршруты трафика. Хранится локально, без синхронизации; при открытии или записи — до 5000 записей за 30 дней. Экспорт только для текущего сервера.',
+    'Записываются только выборы здесь. Ответ контроллера и последующий снимок группы не доказывают причинный результат или фактический маршрут трафика. Локально, без синхронизации; при открытии или записи — до 5000 записей за 30 дней. Просмотр и экспорт отдельно для каждой привязки контроллера.',
+  proxyOperationHistoryBinding: 'Привязка контроллера',
+  proxyOperationHistoryCurrentBinding: 'Текущая привязка',
+  proxyOperationHistoryPreviousBinding: 'Предыдущая привязка',
   proxyOperationHistoryExport: 'Экспорт JSONL',
   proxyOperationHistoryClear: 'Очистить всю локальную историю',
   proxyOperationHistoryClearConfirm: 'Очистить историю операций всех серверов в этом браузере?',
   proxyOperationHistoryError: 'Не удалось прочитать или сохранить историю.',
   proxyOperationHistoryCount: 'Показано {shown} из {total} записей',
-  proxyOperationHistoryObserved: 'Наблюдаемый выбор',
+  proxyOperationHistoryObserved: 'Последующий наблюдаемый выбор',
   proxyOperationHistoryFixed: 'Закреплён',
   proxyOperationOutcome: {
     accepted: 'Принято',

@@ -303,13 +303,16 @@ const zhTW: LANG_MESSAGE = {
   proxyOperationHistory: '代理操作歷史',
   proxyOperationHistoryEnable: '記錄此瀏覽器的節點選擇',
   proxyOperationHistoryScope:
-    '僅記錄此處發起的選擇、控制器回應和重新整理後觀察到的策略組狀態，不代表實際流量路徑。記錄僅儲存在此瀏覽器，不同步；開啟歷史或新增記錄時清理至最近 30 天、最多 5000 筆。匯出僅包含目前後端。',
+    '僅記錄此處發起的選擇、控制器回應和後續觀察快照，不代表選擇的因果結果或實際流量路徑。記錄僅儲存在此瀏覽器，不同步；開啟或新增時清理至最近 30 天、最多 5000 筆。按已儲存的控制器綁定分別查看和匯出。',
+  proxyOperationHistoryBinding: '控制器綁定',
+  proxyOperationHistoryCurrentBinding: '目前綁定',
+  proxyOperationHistoryPreviousBinding: '歷史綁定',
   proxyOperationHistoryExport: '匯出 JSONL',
   proxyOperationHistoryClear: '清除全部本機歷史',
   proxyOperationHistoryClearConfirm: '確定清除此瀏覽器中所有後端的代理操作歷史嗎？',
   proxyOperationHistoryError: '本機歷史讀取或儲存失敗。',
   proxyOperationHistoryCount: '顯示 {total} 筆中的最近 {shown} 筆',
-  proxyOperationHistoryObserved: '觀察到的選擇',
+  proxyOperationHistoryObserved: '後續觀察到的選擇',
   proxyOperationHistoryFixed: '固定',
   proxyOperationOutcome: {
     accepted: '已受理',

@@ -16,6 +16,27 @@
       <p class="text-base-content/70 text-xs leading-relaxed">
         {{ $t('proxyOperationHistoryScope') }}
       </p>
+      <label
+        v-if="previousBindings.length"
+        class="flex flex-col gap-1"
+      >
+        <span class="font-medium">{{ $t('proxyOperationHistoryBinding') }}</span>
+        <select
+          v-model="selectedBinding"
+          class="select select-sm w-full"
+          :disabled="busy"
+        >
+          <option value="">{{ $t('proxyOperationHistoryCurrentBinding') }}</option>
+          <option
+            v-for="binding in previousBindings"
+            :key="binding.id"
+            :value="binding.id"
+          >
+            {{ $t('proxyOperationHistoryPreviousBinding') }} · {{ binding.id.slice(0, 8) }} ·
+            {{ new Date(binding.lastTimestamp).toLocaleDateString() }}
+          </option>
+        </select>
+      </label>
       <div class="flex flex-wrap gap-2">
         <button
           class="btn btn-sm"
@@ -26,7 +47,7 @@
         </button>
         <button
           class="btn btn-sm"
-          :disabled="busy || !events.length"
+          :disabled="busy || !bindingEvents.length"
           @click="exportHistory"
         >
           {{ $t('proxyOperationHistoryExport') }}
@@ -52,7 +73,7 @@
         role="status"
       />
       <p
-        v-else-if="!events.length"
+        v-else-if="!bindingEvents.length"
         class="text-base-content/60 py-6 text-center"
       >
         {{ $t('noData') }}
@@ -60,7 +81,10 @@
       <template v-else>
         <p class="text-base-content/60 text-xs">
           {{
-            $t('proxyOperationHistoryCount', { shown: visibleEvents.length, total: events.length })
+            $t('proxyOperationHistoryCount', {
+              shown: visibleEvents.length,
+              total: bindingEvents.length,
+            })
           }}
         </p>
         <ul class="divide-base-content/10 divide-y">
@@ -113,6 +137,7 @@ import {
   clearProxyOperationHistory,
   proxyOperationHistoryEnabled,
   proxyOperationHistoryError,
+  proxyOperationHistoryBinding,
   readProxyOperationHistory,
   type ProxyOperationEvent,
 } from '@/store/proxy-operation-history'
@@ -125,7 +150,21 @@ const { t } = useI18n()
 const events = ref<ProxyOperationEvent[]>([])
 const busy = ref(false)
 const error = ref(false)
-const visibleEvents = computed(() => events.value.slice(-100).reverse())
+const selectedBinding = ref('')
+const previousBindings = computed(() => {
+  const ids = new Map<string, string>()
+  for (const event of events.value) {
+    if (event.bindingId !== proxyOperationHistoryBinding.value)
+      ids.set(event.bindingId, event.timestamp)
+  }
+  return [...ids].reverse().map(([id, lastTimestamp]) => ({ id, lastTimestamp }))
+})
+const bindingEvents = computed(() =>
+  events.value.filter(
+    (event) => event.bindingId === (selectedBinding.value || proxyOperationHistoryBinding.value),
+  ),
+)
+const visibleEvents = computed(() => bindingEvents.value.slice(-100).reverse())
 let request = 0
 
 const load = async () => {
@@ -134,7 +173,15 @@ const load = async () => {
   error.value = false
   try {
     const result = await readProxyOperationHistory()
-    if (id === request) events.value = result
+    if (id === request) {
+      events.value = result
+      if (
+        selectedBinding.value &&
+        !previousBindings.value.some((binding) => binding.id === selectedBinding.value)
+      ) {
+        selectedBinding.value = ''
+      }
+    }
   } catch {
     if (id === request) error.value = true
   } finally {
@@ -142,7 +189,8 @@ const load = async () => {
   }
 }
 
-watch([open, activeUuid], ([isOpen]) => {
+watch([open, activeUuid, proxyOperationHistoryBinding], ([isOpen]) => {
+  selectedBinding.value = ''
   events.value = []
   if (isOpen) void load()
   else request++
@@ -156,13 +204,17 @@ const exportHistory = async () => {
     const result = await readProxyOperationHistory()
     if (id !== request || !open.value) return
     events.value = result
-    if (!result.length) return
-    const content = result.map((event) => JSON.stringify(event)).join('\n') + '\n'
+    if (!bindingEvents.value.length) return
+    const content = bindingEvents.value.map((event) => JSON.stringify(event)).join('\n') + '\n'
     const url = URL.createObjectURL(new Blob([content], { type: 'application/x-ndjson' }))
     const anchor = document.createElement('a')
     anchor.href = url
     anchor.download =
-      'zashboard-proxy-operations-' + new Date().toISOString().slice(0, 10) + '.jsonl'
+      'zashboard-proxy-operations-' +
+      (selectedBinding.value || proxyOperationHistoryBinding.value).slice(0, 8) +
+      '-' +
+      new Date().toISOString().slice(0, 10) +
+      '.jsonl'
     anchor.click()
     URL.revokeObjectURL(url)
   } catch {
