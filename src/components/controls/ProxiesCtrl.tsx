@@ -46,6 +46,7 @@ import DialogWrapper from '../common/DialogWrapper.vue'
 import SegmentedControl from '../common/SegmentedControl.vue'
 import SelectInput from '../common/SelectInput.vue'
 import TextInput from '../common/TextInput.vue'
+import ProxyOperationHistory from '../proxies/ProxyOperationHistory.vue'
 
 export default defineComponent({
   name: 'ProxiesCtrl',
@@ -55,6 +56,7 @@ export default defineComponent({
     const isUpgrading = ref(false)
     const isAllLatencyTesting = ref(false)
     const settingsModel = ref(false)
+    const historyModel = ref(false)
     const { isLargeCtrlsBar } = useCtrlsBar()
     const handlerClickUpdateAllProviders = async () => {
       if (isUpgrading.value) return
@@ -233,6 +235,7 @@ export default defineComponent({
         <>
           <button
             class="btn btn-circle btn-sm"
+            aria-label={t('proxySettings')}
             onClick={() => (settingsModel.value = true)}
           >
             <WrenchScrewdriverIcon class="h-4 w-4" />
@@ -326,6 +329,15 @@ export default defineComponent({
                 class="btn btn-block"
                 onClick={() => {
                   settingsModel.value = false
+                  historyModel.value = true
+                }}
+              >
+                {t('proxyOperationHistory')}
+              </button>
+              <button
+                class="btn btn-block"
+                onClick={() => {
+                  settingsModel.value = false
                   router.push({
                     name: ROUTE_NAME.settings,
                     query: { section: SETTINGS_MENU_KEY.proxies },
@@ -336,6 +348,7 @@ export default defineComponent({
               </button>
             </div>
           </DialogWrapper>
+          <ProxyOperationHistory v-model={historyModel.value} />
         </>
       )
 

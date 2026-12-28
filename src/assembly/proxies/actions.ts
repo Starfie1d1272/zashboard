@@ -2,6 +2,7 @@ import { activeConnections, connectionAccessor, disconnectById } from '@/assembl
 import { driver } from '@/assembly/driver'
 import { GLOBAL, IPV6_TEST_URL, NOT_CONNECTED, PROXY_TYPE } from '@/constant'
 import { notifyRequestError } from '@/helper/request-error'
+import { beginProxySelection } from '@/store/proxy-operation-history'
 import { automaticDisconnection, iconReflectList, IPv6test } from '@/store/settings'
 
 import type { Proxy } from '@/types'
@@ -17,16 +18,16 @@ const getIPv6FromExtra = (proxy: Proxy) => {
 
 let fetchTime = 0
 
-export const fetchProxies = async () => {
-  const nowTime = Date.now()
-
-  fetchTime = nowTime
+export const fetchProxies = async (observe?: (proxies: Record<string, Proxy>) => void) => {
+  const requestId = ++fetchTime
 
   const { proxies, providers } = await driver.proxies.fetch()
 
-  if (fetchTime !== nowTime) {
+  if (fetchTime !== requestId) {
     return
   }
+
+  observe?.(proxies)
 
   const sortIndex = proxies[GLOBAL]?.all ?? []
   const allProviderProxies: Record<string, Proxy> = {}
@@ -86,6 +87,9 @@ export const fetchProxies = async () => {
 }
 
 export const handlerProxySelect = async (proxyGroupName: string, proxyName: string) => {
+  let operation: ReturnType<typeof beginProxySelection>
+  const refresh = () =>
+    fetchProxies((proxies) => operation?.observe(proxies[proxyGroupName])).catch(() => {})
   try {
     const proxyGroup = proxyMap.value[proxyGroupName]
 
@@ -95,7 +99,9 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
       if (proxyGroup.now === proxyName) return
     }
 
+    operation = beginProxySelection(proxyMap.value[proxyGroupName], proxyName)
     await driver.proxies.select(proxyGroupName, proxyName)
+    operation?.settle(true)
     proxyMap.value[proxyGroupName].now = proxyName
 
     if (automaticDisconnection.value) {
@@ -103,8 +109,10 @@ export const handlerProxySelect = async (proxyGroupName: string, proxyName: stri
         .filter((c) => connectionAccessor().chains(c).includes(proxyGroupName))
         .forEach((c) => disconnectById(c.id).catch(() => {}))
     }
-    fetchProxies()
+    refresh()
   } catch (e) {
+    operation?.settle(false, e)
+    if (operation?.sameBackend()) refresh()
     notifyRequestError(e)
   }
 }
