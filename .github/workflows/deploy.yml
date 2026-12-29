@@ -50,6 +50,7 @@ jobs:
           python3 scripts/package_cli_assets.py dist cli/ui-assets.zip
           ZASHBOARD_FULL=1 cli/build.sh "$RUNNER_TEMP/zashboard-full" development
           python3 cli/test_full_ui.py "$RUNNER_TEMP/zashboard-full" dist
+          ZASHBOARD_CLI_FIXTURE="$RUNNER_TEMP/zashboard-full" timeout 60s node test/native-ui-bootstrap.mjs
           python3 cli/test_cli.py "$RUNNER_TEMP/zashboard-full"
           du -h cli/ui-assets.zip "$RUNNER_TEMP/zashboard-full"
       - name: Package and verify all dashboard variants

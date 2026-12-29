@@ -16,8 +16,10 @@ if [ "$channel" = stable ] && [ -n "$(git status --porcelain --untracked-files=n
   exit 1
 fi
 tags=
+size_flags=
 if [ "${ZASHBOARD_FULL:-0}" = 1 ]; then
   test -f ui-assets.zip || { echo 'Generate cli/ui-assets.zip first with scripts/package_cli_assets.py' >&2; exit 1; }
   tags=full
+  size_flags="-s -w"
 fi
-CGO_ENABLED=0 go build -tags="$tags" -trimpath -ldflags "-X main.buildVersion=$version -X main.buildCommit=$commit -X main.buildChannel=$channel" -o "$output" .
+CGO_ENABLED=0 go build -tags="$tags" -trimpath -ldflags "$size_flags -X main.buildVersion=$version -X main.buildCommit=$commit -X main.buildChannel=$channel" -o "$output" .
