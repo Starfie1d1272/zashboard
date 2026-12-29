@@ -67,6 +67,8 @@ if os.name == "posix":
             post("/.zashboard/bootstrap", "http://foreign.invalid", 403)
             result = json.loads(post("/.zashboard/bootstrap"))
             session = result.pop("session")
+            binding = result.pop("bindingId")
+            assert len(binding) == 36
             assert len(session) == 64 and session != nonce
             assert result == {"id": "fixture", "url": endpoint, "secret": env["ZS_BOOTSTRAP_TOKEN"]}
             post("/.zashboard/bootstrap/resume", expected=403, session=session)
