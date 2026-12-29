@@ -43,9 +43,8 @@ const status = async (requestId, seconds) => {
   }
 }
 const startBrowser = async (blocked = false) => {
-  const port = await findFreePort()
-  chrome = await launchChrome({ port })
-  browser = await connectBrowser(port)
+  chrome = await launchChrome()
+  browser = await connectBrowser(chrome.port)
   page = await browser.newPage()
   const profile = [{ uuid, type: 'clash', protocol: 'http', host: '127.0.0.1', port: String(mock.port), password: '', secondaryPath: '', label: 'fixture' }]
   const seed = await page.call('Page.addScriptToEvaluateOnNewDocument', {

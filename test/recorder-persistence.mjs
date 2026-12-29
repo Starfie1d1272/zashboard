@@ -5,7 +5,6 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { connectBrowser, waitFor } from './lib/cdp.mjs'
 import { launchChrome } from './lib/chrome.mjs'
-import { findFreePort } from './lib/ports.mjs'
 import { serveDirectory } from './lib/static-server.mjs'
 import { createMockServer } from './mock-server.mjs'
 
@@ -45,7 +44,10 @@ const fixtureOverview = (state) => {
   const stream = Object.fromEntries(
     ['version', 'proxies', 'providers', 'connections'].map((k) => [
       k,
-      { state: state === 'gap' ? 'unknown' : 'ok' },
+      {
+        state:
+          state === 'gap' ? 'unknown' : state === 'abnormal' && k === 'providers' ? 'error' : 'ok',
+      },
     ]),
   )
   return {
@@ -61,7 +63,7 @@ const fixtureOverview = (state) => {
     coverage: {
       intervalSeconds: 30,
       lastPollAt: iso(state === 'gap' ? -153 : 0),
-      recording: state === 'gap' ? 'gap' : 'recording',
+      recording: state === 'gap' ? 'gap' : state === 'abnormal' ? 'partial' : 'recording',
       storageError: false,
       streams: stream,
     },
@@ -85,6 +87,10 @@ const button = async (page, name) => {
     `Array.from(document.querySelectorAll('button')).find(b => b.textContent.trim() === ${JSON.stringify(name)} && !b.disabled).click()`,
   )
 }
+const readyOverview = (page) =>
+  page.evaluate(
+    `Boolean(document.querySelector('[data-runtime-overview] [data-recording]:not([data-recording="stale"])'))`,
+  )
 const openHistory = async (page, url) => {
   await page.goto(url + '/#/overview')
   const selector = 'button[title="Runtime history"],button[title="运行历史"]'
@@ -108,18 +114,31 @@ const scenario = async (mode) => {
     if (req.method === 'OPTIONS') return res.writeHead(204).end()
     if (path === '/v1/backends/fixture/pair' && req.method === 'POST') {
       const chunks = []
-      req.on('data', chunk => chunks.push(chunk))
+      req.on('data', (chunk) => chunks.push(chunk))
       req.on('end', () => {
         const body = JSON.parse(Buffer.concat(chunks).toString())
         assert.equal(body.managedController, mode.startsWith('managed') ? mock.url : undefined)
         if (body.ack || body.alreadyBound) {
           assert.equal(body.requestId, requestId)
-          assert.ok(body.ack === managedAck || (body.alreadyBound && req.headers.authorization === 'Bearer ' + token))
+          assert.ok(
+            body.ack === managedAck ||
+              (body.alreadyBound && req.headers.authorization === 'Bearer ' + token),
+          )
           return res.end(JSON.stringify({ requestId, state: 'bound' }))
         }
         pairs++
         if (mode === 'managed-forged') return res.writeHead(403).end('{}')
-        res.end(JSON.stringify({ version: 1, backendId: id, baseUrl, controllerUrl: mock.url, readToken: token, receiptToken, managedAck }))
+        res.end(
+          JSON.stringify({
+            version: 1,
+            backendId: id,
+            baseUrl,
+            controllerUrl: mock.url,
+            readToken: token,
+            receiptToken,
+            managedAck,
+          }),
+        )
       })
       return
     }
@@ -144,9 +163,18 @@ const scenario = async (mode) => {
     }
     if (path.endsWith('/history')) {
       historyCalls++
-      if (mode.startsWith('managed')) return res.end(JSON.stringify({
-        version: 1, events: [], coverage: { intervalSeconds: 30, lastPollAt: new Date().toISOString(), streams: { version: { state: 'ok' } } },
-      }))
+      if (mode.startsWith('managed'))
+        return res.end(
+          JSON.stringify({
+            version: 1,
+            events: [],
+            coverage: {
+              intervalSeconds: 30,
+              lastPollAt: new Date().toISOString(),
+              streams: { version: { state: 'ok' } },
+            },
+          }),
+        )
       return res.writeHead(500).end('{}')
     }
     res.writeHead(404).end('{}')
@@ -160,9 +188,8 @@ const scenario = async (mode) => {
   let baseUrl
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = 'http://127.0.0.1:' + server.address().port
-  const port = await findFreePort()
-  const chrome = await launchChrome({ port })
-  const browser = await connectBrowser(port)
+  const chrome = await launchChrome()
+  const browser = await connectBrowser(chrome.port)
   let page
   try {
     page = await browser.newPage()
@@ -191,9 +218,10 @@ const scenario = async (mode) => {
         if (k === ${JSON.stringify(key)}) throw new DOMException('synthetic quota', 'QuotaExceededError');
         return write.call(this, k, v);
       };`,
-    })
-    if (mode === 'blocked' || mode === 'managed-blocked') await page.call('Page.addScriptToEvaluateOnNewDocument', {
-      source: `const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function(name, ...args) {
+      })
+    if (mode === 'blocked' || mode === 'managed-blocked')
+      await page.call('Page.addScriptToEvaluateOnNewDocument', {
+        source: `const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function(name, ...args) {
         if (name === 'runtime-history-recorder') throw new DOMException('synthetic failure', 'InvalidStateError');
         return open.call(this, name, ...args);
       };`,
@@ -221,7 +249,7 @@ const scenario = async (mode) => {
         source: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(legacy)});`,
       })
       await openHistory(page, app.url)
-      await wait(() => text(page, 'Recorder connected'), 'migrated legacy binding')
+      await wait(() => readyOverview(page), 'migrated legacy binding')
       assert.equal(
         await page.evaluate(`localStorage.getItem(${JSON.stringify(key)})`),
         null,
@@ -233,7 +261,7 @@ const scenario = async (mode) => {
       await page.goto(app.url + '/#/settings?section=proxySettings')
       await button(page, 'Disconnect this browser')
       await openHistory(page, app.url)
-      await wait(() => text(page, 'Device recording not enabled'), 'disconnected')
+      await wait(() => text(page, 'Not enabled'), 'disconnected')
       // Replayed stale legacy data after interruption must never resurrect a removed binding.
       await page.close()
       page = await browser.newPage()
@@ -241,25 +269,42 @@ const scenario = async (mode) => {
         source: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(legacy)});`,
       })
       await openHistory(page, app.url)
-      await wait(
-        () => text(page, 'Device recording not enabled'),
-        'disconnect survives stale legacy map',
-      )
+      await wait(() => text(page, 'Not enabled'), 'disconnect survives stale legacy map')
       assert.equal(pairs, 0)
       console.log('PASS legacy migration: committed, removed, disconnect not resurrected')
       return
     }
     const managed = mode.startsWith('managed')
-    const grant = Buffer.from(JSON.stringify({
-      v: 1, baseUrl, backendId: id, code,
-      ...(managed ? { managedController: mode === 'managed-mismatch' ? mock.url + '/other' : mock.url, requestId } : {}),
-    })).toString('base64url')
+    const grant = Buffer.from(
+      JSON.stringify({
+        v: 1,
+        baseUrl,
+        backendId: id,
+        code,
+        ...(managed
+          ? {
+              managedController: mode === 'managed-mismatch' ? mock.url + '/other' : mock.url,
+              requestId,
+            }
+          : {}),
+      }),
+    ).toString('base64url')
     await page.goto(app.url + '/#recorderPair=' + grant)
     if (managed) {
-      if (mode === 'managed' || mode === 'managed-forged') await wait(() => pairs === 1, 'automatic exchange')
+      if (mode === 'managed' || mode === 'managed-forged')
+        await wait(() => pairs === 1, 'automatic exchange')
       await openHistory(page, app.url)
       if (mode !== 'managed') {
-        await wait(() => text(page, mode === 'managed-blocked' ? 'Browser could not read or save Recorder authorization' : 'Device recording not enabled'), 'managed pairing rejected')
+        await wait(
+          () =>
+            text(
+              page,
+              mode === 'managed-blocked'
+                ? 'Browser could not read or save Recorder authorization'
+                : 'Not enabled',
+            ),
+          'managed pairing rejected',
+        )
         assert.equal(pairs, mode === 'managed-forged' ? 1 : 0)
         assert.equal(await text(page, 'Connect recorder'), false, 'no manual confirmation fallback')
         console.log('PASS ' + mode + ': no automatic connection')
@@ -285,7 +330,7 @@ const scenario = async (mode) => {
       console.log('PASS old Recorder: explicit update without raw history fallback')
       return
     }
-    await wait(() => text(page, 'Recorder connected'), 'initial pair')
+    await wait(() => readyOverview(page), 'initial pair')
     assert.equal(pairs, 1)
     await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier })
     await page.goto(app.url + '/#/overview')
@@ -296,14 +341,11 @@ const scenario = async (mode) => {
       'document recreated by reload',
     )
     await openHistory(page, app.url)
-    await wait(() => text(page, 'Recorder connected'), 'pair restored after full reload')
+    await wait(() => readyOverview(page), 'pair restored after full reload')
     await page.close()
     page = await browser.newPage()
     await openHistory(page, app.url)
-    await wait(
-      () => text(page, 'Recorder connected'),
-      'pair restored after closing and reopening the page',
-    )
+    await wait(() => readyOverview(page), 'pair restored after closing and reopening the page')
     assert.equal(pairs, 1, 'no repeated pairing on reload or reopen')
     if (mode === 'normal') {
       if (actualReplay) {
@@ -320,7 +362,7 @@ const scenario = async (mode) => {
         ['stable', '33'],
         ['abnormal', '18'],
         ['recovered', '31'],
-        ['gap', 'Coverage interrupted'],
+        ['gap', '—'],
       ]) {
         fixtureState = state
         await page.evaluate(
@@ -331,16 +373,13 @@ const scenario = async (mode) => {
           'previous overview closed',
         )
         await openHistory(page, app.url)
-        const expectedText = captureReal
-          ? state === 'gap'
-            ? '覆盖中断'
-            : String(actualReplay[state].current.passed)
-          : expected
+        const expectedText =
+          captureReal && state !== 'gap' ? String(actualReplay[state].current.passed) : expected
         await wait(
           () =>
             page.evaluate(
               state === 'gap'
-                ? `document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()==='—' && document.querySelector('[role=dialog].modal-open')?.innerText.includes(${JSON.stringify(expectedText)})`
+                ? `document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()==='—' && Boolean(document.querySelector('[role=dialog].modal-open [data-recording="gap"]'))`
                 : `document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()===${JSON.stringify(expectedText)}`,
             ),
           state + ' overview',
@@ -351,27 +390,40 @@ const scenario = async (mode) => {
           )
           throw error
         })
-        if (state !== 'gap') {
-          const label = captureReal
-            ? {
-                stable: '成功探测比例基本持平',
-                abnormal: '较前 5 分钟下降',
-                recovered: '较前 5 分钟回升',
-              }[state]
-            : { stable: 'Probe pass ratio similar', abnormal: 'Down', recovered: 'Up' }[state]
-          await wait(
-            () =>
-              page.evaluate(
-                `document.querySelector('[role=dialog].modal-open')?.innerText.includes(${JSON.stringify(label)})`,
+        // No normal-state diagnostic prose. Meaningful changes alone show a
+        // direction icon and number; their full interpretation remains accessible.
+        const trendChange =
+          state === 'abnormal' ? 'falling' : state === 'recovered' ? 'rising' : null
+        await wait(
+          () =>
+            page.evaluate(
+              trendChange
+                ? `Boolean(document.querySelector('[data-probe-change="${trendChange}"][aria-label] svg'))`
+                : "!document.querySelector('[data-probe-change]')",
+            ),
+          state + ' comparison glyph',
+        )
+        assert.equal(
+          await page.evaluate(
+            "document.querySelector('[data-runtime-overview]').innerText.includes('Controller coverage') || document.querySelector('[data-runtime-overview]').innerText.includes('控制器覆盖')",
+          ),
+          false,
+          'no normal-state technical diagnostic coverage',
+        )
+        if (!captureReal) {
+          assert.equal(
+            await page.evaluate("Boolean(document.querySelector('[data-stream-issues]'))"),
+            state === 'abnormal',
+            'only meaningful stream errors are surfaced',
+          )
+          if (state === 'abnormal') {
+            assert.equal(
+              await page.evaluate(
+                "document.querySelector('[data-stream-issues] [role=img]').getAttribute('aria-label')",
               ),
-            state + ' same-denominator observed comparison',
-          ).catch(async (error) => {
-            console.log(
-              'Comparison visible:',
-              await page.evaluate("document.querySelector('[role=dialog].modal-open')?.innerText"),
+              'Providers · Error',
             )
-            throw error
-          })
+          }
         }
         assert.equal(
           await page.evaluate(
@@ -484,14 +536,18 @@ const scenario = async (mode) => {
     if (managed) {
       await page.goto(app.url + '/#recorderPair=' + grant)
       await openHistory(page, app.url)
-      await wait(() => text(page, 'Recorder connected'), 'already healthy authorization')
+      await wait(() => readyOverview(page), 'already healthy authorization')
       assert.equal(pairs, 1, 'already valid authorization is not replaced')
     }
     if (!managed) assert.equal(historyCalls, 0, 'no raw history requests')
     else assert.ok(historyCalls >= 1, 'managed pairing confirmed an actual history read')
     console.log(
       'PASS ' +
-        (managed ? 'managed automatic pairing' : mode === 'quota' ? 'Recorder localStorage quota' : 'normal profile') +
+        (managed
+          ? 'managed automatic pairing'
+          : mode === 'quota'
+            ? 'Recorder localStorage quota'
+            : 'normal profile') +
         ': one pair, reload and reopen',
     )
   } finally {
