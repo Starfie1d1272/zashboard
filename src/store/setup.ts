@@ -2,7 +2,7 @@ import { useStorage } from '@/composables/use-storage'
 import type { Backend } from '@/types'
 import { isEqual, omit } from 'lodash'
 import { v4 as uuid } from 'uuid'
-import { computed, ref } from 'vue'
+import { computed, ref, shallowRef } from 'vue'
 import { sourceIPLabelList } from './settings'
 
 type LegacyBackend = Omit<Backend, 'type'> & {
@@ -28,6 +28,9 @@ const savedBackends = computed(() =>
 
 const savedActiveUuid = useStorage<string>('setup/active-uuid', '')
 const nativeBackend = ref<Backend | null>(null)
+// Only the public UUID and opaque session handle identify a temporary native
+// backend. Recorder and Controller credentials are never saved in browser storage.
+export const nativeUiSession = shallowRef<{ id: string; handle: string; recorder?: unknown }>()
 export const nativeSessionKey = 'zashboard/native-session'
 export const backendList = computed(() =>
   nativeBackend.value ? [nativeBackend.value, ...savedBackends.value] : savedBackends.value,
@@ -53,12 +56,22 @@ export const activeBackendHistoryBinding = computed(() => {
   return profile ? (profile.operationHistoryBinding ?? profile.uuid) : ''
 })
 
-export const activateNativeBackend = (backend: Omit<Backend, 'uuid'>) => {
-  nativeBackend.value = { ...backend, uuid: uuid() }
+export const activateNativeBackend = (backend: Backend, handle: string, recorder?: unknown) => {
+  nativeUiSession.value = { id: backend.uuid, handle, recorder }
+  nativeBackend.value = backend
+}
+
+export const setNativeRecorder = (id: string, handle: string, recorder: unknown) => {
+  const current = nativeUiSession.value
+  if (!current || current.id !== id || current.handle !== handle || !isNativeBackend(id))
+    return false
+  nativeUiSession.value = { ...current, recorder }
+  return true
 }
 
 const disconnectNativeBackend = () => {
   nativeBackend.value = null
+  nativeUiSession.value = undefined
   try {
     sessionStorage.removeItem(nativeSessionKey)
   } catch {

@@ -1,8 +1,15 @@
-import { getUrlFromBackend } from '@/helper/utils'
 import { showNotification } from '@/helper/notification'
-import { activeBackend, activeBackendHistoryBinding } from '@/store/setup'
+import { getUrlFromBackend } from '@/helper/utils'
+import {
+  activeBackend,
+  activeBackendHistoryBinding,
+  isNativeBackend,
+  nativeUiSession,
+  setNativeRecorder,
+} from '@/store/setup'
 import { v4 as uuid } from 'uuid'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
+import { cliBootstrap, postNative } from './cli-bootstrap'
 
 export const runtimeHistoryOpen = ref(false)
 export const runtimeHistoryInstallUrl =
@@ -57,12 +64,24 @@ type RecorderBinding = {
   receiptToken: string
 }
 type SavedRecorder = RecorderBinding & { authority: string }
-type PairGrant = { v: 1; baseUrl: string; backendId: string; code: string; managedController?: string; requestId?: string }
+type PairGrant = {
+  v: 1
+  baseUrl: string
+  backendId: string
+  code: string
+  managedController?: string
+  requestId?: string
+}
 
 // Authorization stays on this origin, separate from settings sync/export.
 const savedRecorders = shallowRef<Record<string, SavedRecorder>>({})
-export const recorderBindingsLoading = ref(true)
-export const recorderBindingsError = ref(false)
+const savedBindingsLoading = ref(true)
+const savedBindingsError = ref(false)
+const nativeActive = computed(() => isNativeBackend(activeBackendHistoryBinding.value))
+export const recorderBindingsLoading = computed(
+  () => !nativeActive.value && savedBindingsLoading.value,
+)
+export const recorderBindingsError = computed(() => !nativeActive.value && savedBindingsError.value)
 export const pendingRecorderGrant = shallowRef<PairGrant>()
 
 export type RecorderErrorKind =
@@ -154,7 +173,21 @@ const bindingKey = () => {
   const id = activeBackendHistoryBinding.value
   return validBindingKey(id) ? id : ''
 }
-export const activeRecorder = computed(() => savedRecorders.value[bindingKey()])
+export const activeRecorder = computed(() => {
+  const key = bindingKey()
+  if (!nativeActive.value) return savedRecorders.value[key]
+  const session = nativeUiSession.value
+  if (!session || session.id !== key || !session.recorder) return undefined
+  try {
+    const authority = record(session.recorder)?.authority
+    if (!safeId(authority)) throw new RecorderError('invalid')
+    const binding = decodeBinding(session.recorder)
+    ensureMatchingController(binding, activeControllerUrl.value)
+    return { ...binding, authority }
+  } catch {
+    return undefined
+  }
+})
 
 // Store one authoritative map in IndexedDB. An empty map is still a committed
 // state, so disconnecting the last binding cannot resurrect a migrated entry.
@@ -210,10 +243,14 @@ const legacySnapshot = async () => {
     }
     // Remember only a digest, not a redundant copy of credentials. If removal
     // was interrupted, a later load can remove the same migrated snapshot.
-    const digest = allValid && crypto.subtle
-      ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))))
-          .map((byte) => byte.toString(16).padStart(2, '0')).join('')
-      : undefined
+    const digest =
+      allValid && crypto.subtle
+        ? Array.from(
+            new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))),
+          )
+            .map((byte) => byte.toString(16).padStart(2, '0'))
+            .join('')
+        : undefined
     return { bindings, raw, digest }
   } catch {
     // Do not erase malformed or inaccessible legacy data. Valid authoritative
@@ -267,45 +304,85 @@ const bindingUpdates = (() => {
 let bindingOperation = Promise.resolve()
 const serialize = <T>(operation: () => Promise<T>) => {
   const result = bindingOperation.then(operation)
-  bindingOperation = result.then(() => {}, () => {})
+  bindingOperation = result.then(
+    () => {},
+    () => {},
+  )
   return result
 }
-const restoreBindings = () => serialize(async () => {
-  try {
-    savedRecorders.value = await persistBindings()
-    recorderBindingsError.value = false
-  } catch {
-    database = undefined
-    recorderBindingsError.value = true
-  } finally {
-    recorderBindingsLoading.value = false
+const restoreBindings = () =>
+  serialize(async () => {
+    try {
+      savedRecorders.value = await persistBindings()
+      savedBindingsError.value = false
+    } catch {
+      database = undefined
+      savedBindingsError.value = true
+    } finally {
+      savedBindingsLoading.value = false
+    }
+  })
+const restoringBindings = cliBootstrap
+  ? cliBootstrap.then(() => {
+      if (!nativeActive.value) return restoreBindings()
+    })
+  : restoreBindings()
+watch(nativeActive, (active, previous) => {
+  if (!active && previous) {
+    savedBindingsLoading.value = true
+    void restoreBindings()
   }
 })
-const restoringBindings = restoreBindings()
-bindingUpdates?.addEventListener('message', () => void restoreBindings())
+bindingUpdates?.addEventListener('message', () => {
+  if (!nativeActive.value) void restoreBindings()
+})
 const updateBindings = async (
   modify: (bindings: Record<string, SavedRecorder>) => Record<string, SavedRecorder>,
   onCommit?: () => void,
-) => serialize(async () => {
-  try {
-    const committed = await persistBindings(modify)
-    onCommit?.()
-    savedRecorders.value = committed
-    recorderBindingsError.value = false
+) =>
+  serialize(async () => {
     try {
-      bindingUpdates?.postMessage(true)
+      const committed = await persistBindings(modify)
+      onCommit?.()
+      savedRecorders.value = committed
+      savedBindingsError.value = false
+      try {
+        bindingUpdates?.postMessage(true)
+      } catch {
+        // Cross-tab notification is optional; the authorization already committed.
+      }
     } catch {
-      // Cross-tab notification is optional; the authorization already committed.
+      database = undefined
+      savedBindingsError.value = true
+      throw new RecorderError('storage')
     }
-  } catch {
-    database = undefined
-    recorderBindingsError.value = true
-    throw new RecorderError('storage')
-  }
-})
+  })
+// Native authorization lives only in the still-running Full server and this page.
+// Never pass it to the ordinary browser storage transaction.
+const updateNativeBinding = (key: string, binding: SavedRecorder | null) =>
+  serialize(async () => {
+    const session = nativeUiSession.value
+    if (!session || session.id !== key || !nativeActive.value)
+      throw new RecorderError('backend-mismatch')
+    try {
+      if (
+        (await postNative('/.zashboard/bootstrap/recorder', {
+          session: session.handle,
+          recorder: binding,
+        })) !== true
+      )
+        throw new RecorderError('storage')
+    } catch {
+      throw new RecorderError('storage')
+    }
+    if (!setNativeRecorder(key, session.handle, binding))
+      throw new RecorderError('backend-mismatch')
+  })
+
 export const forgetActiveRecorder = async () => {
   const current = bindingKey()
   if (!current) return
+  if (nativeActive.value) return updateNativeBinding(current, null)
   await updateBindings((bindings) => {
     const next = { ...bindings }
     delete next[current]
@@ -329,7 +406,9 @@ const request = async (
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
+      signal: signal
+        ? AbortSignal.any([signal, AbortSignal.timeout(8000)])
+        : AbortSignal.timeout(8000),
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
@@ -398,20 +477,27 @@ export const connectRecorder = async (input: string | PairGrant) => {
   const controller = activeControllerUrl.value
   if (!key || !controller) throw new RecorderError('backend-mismatch')
   const managed = typeof input !== 'string' && input.managedController
-  if (typeof input !== 'string' && managed && (
-    managed !== controller || !isLoopback(location.origin) ||
-    !isLoopback(managed) || !isLoopback(input.baseUrl)
-  )) throw new RecorderError('backend-mismatch')
+  if (
+    typeof input !== 'string' &&
+    managed &&
+    (managed !== controller ||
+      !isLoopback(location.origin) ||
+      !isLoopback(managed) ||
+      !isLoopback(input.baseUrl))
+  )
+    throw new RecorderError('backend-mismatch')
 
-  await restoringBindings
-  if (recorderBindingsError.value) await restoreBindings()
-  // Probe a committed write before exchanging a single-use grant. No successful
-  // pairing is shown until the actual authorization is committed below.
-  try {
-    await serialize(() => persistBindings((bindings) => bindings))
-  } catch {
-    recorderBindingsError.value = true
-    throw new RecorderError('storage')
+  const native = isNativeBackend(key)
+  if (!native) {
+    await restoringBindings
+    if (recorderBindingsError.value) await restoreBindings()
+    // Ordinary browser authorization remains a durable IndexedDB transaction.
+    try {
+      await serialize(() => persistBindings((bindings) => bindings))
+    } catch {
+      savedBindingsError.value = true
+      throw new RecorderError('storage')
+    }
   }
   if (key !== bindingKey() || controller !== activeControllerUrl.value)
     throw new RecorderError('backend-mismatch')
@@ -427,7 +513,9 @@ export const connectRecorder = async (input: string | PairGrant) => {
   } else {
     const response = await request(input.baseUrl, input.backendId, '/pair', undefined, {
       code: input.code,
-      ...(input.managedController ? { managedController: input.managedController, requestId: input.requestId } : {}),
+      ...(input.managedController
+        ? { managedController: input.managedController, requestId: input.requestId }
+        : {}),
     })
     const result = record(await response.json())
     binding = decodeBinding(result)
@@ -444,24 +532,36 @@ export const connectRecorder = async (input: string | PairGrant) => {
   if (key !== bindingKey() || controller !== activeControllerUrl.value) {
     throw new RecorderError('backend-mismatch')
   }
-  await updateBindings((bindings) => {
-    const old = bindings[key]
+  const nextBinding = (old?: SavedRecorder): SavedRecorder => {
     if (managed && old && (old.baseUrl !== binding.baseUrl || old.backendId !== binding.backendId))
       throw new RecorderError('backend-mismatch')
     const authority =
-      old?.baseUrl === binding.baseUrl && old.backendId === binding.backendId ? old.authority : uuid()
-    return {
-      ...bindings,
-      [key]: { ...binding, authority, controllerAliases: capabilities.aliases },
-    }
-  }, () => {
+      old?.baseUrl === binding.baseUrl && old.backendId === binding.backendId
+        ? old.authority
+        : uuid()
+    return { ...binding, authority, controllerAliases: capabilities.aliases }
+  }
+  const onCommit = () => {
     if (typeof input !== 'string') pendingRecorderGrant.value = undefined
-  })
+  }
+  if (native) {
+    await updateNativeBinding(key, nextBinding(activeRecorder.value))
+    onCommit()
+  } else {
+    await updateBindings(
+      (bindings) => ({ ...bindings, [key]: nextBinding(bindings[key]) }),
+      onCommit,
+    )
+  }
   return { ...capabilities, managedAck }
 }
 
 const confirmManagedRecorder = async (grant: PairGrant, body: object, token?: string) => {
-  const payload = { ...body, requestId: grant.requestId, managedController: grant.managedController }
+  const payload = {
+    ...body,
+    requestId: grant.requestId,
+    managedController: grant.managedController,
+  }
   for (let attempt = 0; ; attempt++) {
     try {
       const response = await request(grant.baseUrl, grant.backendId, '/pair', token, payload)
@@ -470,16 +570,25 @@ const confirmManagedRecorder = async (grant: PairGrant, body: object, token?: st
         throw new RecorderError('invalid')
       return
     } catch (cause) {
-      if (attempt >= 1 || !(cause instanceof RecorderError) || cause.kind !== 'unreachable') throw cause
+      if (attempt >= 1 || !(cause instanceof RecorderError) || cause.kind !== 'unreachable')
+        throw cause
     }
   }
 }
 
 const autoConnectRecorder = async (grant: PairGrant) => {
   try {
-    await restoringBindings
-    await restoreBindings()
-    if (recorderBindingsError.value) throw new RecorderError('storage')
+    // A fresh Recorder pair link may arrive while the native browser grant is
+    // resuming. Capture its fragment first, but never pair the previous profile.
+    if (cliBootstrap) {
+      const outcome = await cliBootstrap
+      if (outcome !== 'complete' && !nativeActive.value) throw new RecorderError('backend-mismatch')
+    }
+    if (!nativeActive.value) {
+      await restoringBindings
+      await restoreBindings()
+      if (recorderBindingsError.value) throw new RecorderError('storage')
+    }
     const key = bindingKey()
     const ensureScope = () => {
       if (key !== bindingKey() || grant.managedController !== activeControllerUrl.value)
@@ -487,10 +596,13 @@ const autoConnectRecorder = async (grant: PairGrant) => {
     }
     // A managed grant never activates or reconfigures a different backend.
     if (
-      !grant.managedController || grant.managedController !== activeControllerUrl.value ||
-      !isLoopback(location.origin) || !isLoopback(grant.baseUrl) ||
+      !grant.managedController ||
+      grant.managedController !== activeControllerUrl.value ||
+      !isLoopback(location.origin) ||
+      !isLoopback(grant.baseUrl) ||
       !isLoopback(grant.managedController)
-    ) throw new RecorderError('backend-mismatch')
+    )
+      throw new RecorderError('backend-mismatch')
     const current = activeRecorder.value
     if (current) {
       if (current.baseUrl !== grant.baseUrl || current.backendId !== grant.backendId)
@@ -507,13 +619,22 @@ const autoConnectRecorder = async (grant: PairGrant) => {
       }
       if (healthy) {
         ensureScope()
-        await confirmManagedRecorder(grant, { code: grant.code, alreadyBound: true }, current.readToken)
+        await confirmManagedRecorder(
+          grant,
+          { code: grant.code, alreadyBound: true },
+          current.readToken,
+        )
         return
       }
     }
     const { managedAck } = await connectRecorder(grant)
     const committed = activeRecorder.value
-    if (!managedAck || !committed || committed.baseUrl !== grant.baseUrl || committed.backendId !== grant.backendId)
+    if (
+      !managedAck ||
+      !committed ||
+      committed.baseUrl !== grant.baseUrl ||
+      committed.backendId !== grant.backendId
+    )
       throw new RecorderError('invalid')
     await readRecorderHistory(committed, {})
     ensureScope()
@@ -548,7 +669,8 @@ export const takeRecorderPairLink = () => {
       const grant: PairGrant = { v: 1, baseUrl, backendId: value.backendId, code: value.code }
       if ('managedController' in value) {
         const managedController = canonicalUrl(value.managedController)
-        if (!managedController || !validToken(value.requestId) || value.requestId.length !== 43) return
+        if (!managedController || !validToken(value.requestId) || value.requestId.length !== 43)
+          return
         void autoConnectRecorder({ ...grant, managedController, requestId: value.requestId })
         return
       }
@@ -653,7 +775,14 @@ const validPoint = (value: unknown): value is OverviewPoint => {
 }
 export const readRecorderOverview = async (binding: SavedRecorder, signal?: AbortSignal) => {
   ensureMatchingController(binding, activeControllerUrl.value)
-  const response = await request(binding.baseUrl, binding.backendId, '/overview', binding.readToken, undefined, signal)
+  const response = await request(
+    binding.baseUrl,
+    binding.backendId,
+    '/overview',
+    binding.readToken,
+    undefined,
+    signal,
+  )
   const result = record(await response.json())
   const coverage = record(result?.coverage)
   const streams = record(coverage?.streams)
@@ -691,12 +820,18 @@ export const readRecorderOverview = async (binding: SavedRecorder, signal?: Abor
   const overview = result as unknown as RecorderOverview
   const last = overview.trend[overview.trend.length - 1]
   if (
-    !overview.trend.every((point, index) => index === 0 || point.from === overview.trend[index - 1]?.to) ||
-    last.to !== overview.asOf || last.from !== overview.current.from ||
-    last.to !== overview.current.to || last.passed !== overview.current.passed ||
-    last.total !== overview.current.total || Boolean(last.incomplete) !== Boolean(overview.current.incomplete) ||
+    !overview.trend.every(
+      (point, index) => index === 0 || point.from === overview.trend[index - 1]?.to,
+    ) ||
+    last.to !== overview.asOf ||
+    last.from !== overview.current.from ||
+    last.to !== overview.current.to ||
+    last.passed !== overview.current.passed ||
+    last.total !== overview.current.total ||
+    Boolean(last.incomplete) !== Boolean(overview.current.incomplete) ||
     (overview.current.passed === 0) !== (overview.medianMs === null)
-  ) throw new RecorderError('invalid')
+  )
+    throw new RecorderError('invalid')
   return overview
 }
 

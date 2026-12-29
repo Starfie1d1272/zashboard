@@ -4,6 +4,9 @@ go 1.26.0
 
 require (
 	github.com/Microsoft/go-winio v0.6.4
+	github.com/Starfie1d1272/zashboard/recorder v0.0.0
 	github.com/coder/websocket v1.8.14
 	golang.org/x/sys v0.49.0
 )
+
+replace github.com/Starfie1d1272/zashboard/recorder => ../recorder

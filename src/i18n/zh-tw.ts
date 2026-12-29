@@ -398,6 +398,10 @@ const zhTW: LANG_MESSAGE = {
   proxyOperationHistoryEnable: '記錄此瀏覽器的節點選擇',
   proxyOperationHistoryScope:
     '記錄此瀏覽器發起的選擇、控制器回應及其後的觀察，觀察不代表實際流量路徑。僅儲存在此瀏覽器，所有後端合計最多 90 天、5000 筆或 10 MiB。除明確憑據外，匯出保留原顯示名稱。',
+  proxyOperationHistoryTemporaryScope:
+    'CLI 暫時連線：選路及未送達的回執只儲存在目前頁面記憶體，重新整理或離開連線即清除。只有已由記錄器確認的回執儲存在裝置上。可主動匯出目前頁面的 JSONL 歷史。',
+  proxyOperationHistoryClearTemporary: '清除目前頁面歷史',
+  proxyOperationHistoryClearTemporaryConfirm: '清除目前頁面的暫時操作歷史？',
   proxyOperationHistoryBinding: '控制器綁定',
   proxyOperationHistoryCurrentBinding: '目前綁定',
   proxyOperationHistoryPreviousBinding: '歷史綁定',

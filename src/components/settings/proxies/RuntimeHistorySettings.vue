@@ -1,5 +1,11 @@
 <template>
-  <div class="w-full space-y-3">
+  <section
+    class="w-full space-y-3"
+    :aria-label="$t('proxyOperationHistory')"
+    :aria-busy="busy"
+    :data-operation-history="proxyOperationHistoryTemporary ? 'page' : 'persistent'"
+    :data-operation-history-count="bindingEvents.length"
+  >
     <label class="flex cursor-pointer items-center justify-between gap-2">
       <span class="font-medium">{{ $t('proxyOperationHistoryEnable') }}</span>
       <input
@@ -9,7 +15,13 @@
       />
     </label>
     <p class="text-base-content/70 text-xs leading-relaxed">
-      {{ $t('proxyOperationHistoryScope') }}
+      {{
+        $t(
+          proxyOperationHistoryTemporary
+            ? 'proxyOperationHistoryTemporaryScope'
+            : 'proxyOperationHistoryScope',
+        )
+      }}
     </p>
     <label
       v-if="previousBindings.length"
@@ -52,7 +64,13 @@
         :disabled="busy"
         @click="clearHistory"
       >
-        {{ $t('proxyOperationHistoryClear') }}
+        {{
+          $t(
+            proxyOperationHistoryTemporary
+              ? 'proxyOperationHistoryClearTemporary'
+              : 'proxyOperationHistoryClear',
+          )
+        }}
       </button>
     </div>
     <p
@@ -77,13 +95,14 @@
     >
       {{ $t('runtimeRecorderManaged') }}
     </p>
-  </div>
+  </section>
 </template>
 <script setup lang="ts">
 import { showConfirmDialog } from '@/helper/confirm-dialog'
 import {
   clearProxyOperationHistory,
   proxyOperationHistoryEnabled,
+  proxyOperationHistoryTemporary,
   proxyOperationHistoryError,
   proxyOperationHistoryBinding,
   readProxyOperationHistory,
@@ -175,12 +194,21 @@ const exportHistory = async () => {
 }
 
 const clearHistory = async () => {
+  const target = activeUuid.value
   const { confirmed } = await showConfirmDialog({
-    title: t('proxyOperationHistoryClear'),
-    message: t('proxyOperationHistoryClearConfirm'),
+    title: t(
+      proxyOperationHistoryTemporary.value
+        ? 'proxyOperationHistoryClearTemporary'
+        : 'proxyOperationHistoryClear',
+    ),
+    message: t(
+      proxyOperationHistoryTemporary.value
+        ? 'proxyOperationHistoryClearTemporaryConfirm'
+        : 'proxyOperationHistoryClearConfirm',
+    ),
     confirmButtonClass: 'btn-error',
   })
-  if (confirmed) {
+  if (confirmed && target === activeUuid.value) {
     try {
       await clearProxyOperationHistory()
       proxyOperationHistoryError.value = false

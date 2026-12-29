@@ -5,7 +5,7 @@ type BootstrapOutcome = 'complete' | 'import-failed' | 'ack-failed'
 
 const fragmentPrefix = '#zashboard-bootstrap='
 
-type NativeGrant = { backend: Omit<Backend, 'uuid'>; session: string }
+type NativeGrant = { backend: Backend; session: string; recorder?: unknown }
 const validHandle = (input: unknown): input is string =>
   typeof input === 'string' && input.length === 64 && !/[^a-f0-9]/.test(input)
 
@@ -13,6 +13,10 @@ const decodeGrant = (input: unknown): NativeGrant | null => {
   if (!input || typeof input !== 'object') return null
   const grant = input as Record<string, unknown>
   if (
+    typeof grant.bindingId !== 'string' ||
+    !/^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/.test(
+      grant.bindingId,
+    ) ||
     typeof grant.id !== 'string' ||
     !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(grant.id) ||
     typeof grant.url !== 'string' ||
@@ -40,7 +44,9 @@ const decodeGrant = (input: unknown): NativeGrant | null => {
   }
   return {
     session: grant.session,
+    recorder: grant.recorder,
     backend: {
+      uuid: grant.bindingId,
       type: 'clash',
       protocol: raw[1]!,
       host: url.hostname,
@@ -52,7 +58,14 @@ const decodeGrant = (input: unknown): NativeGrant | null => {
   }
 }
 
-const post = async (route: string, body: { nonce: string } | { session: string }) => {
+export const postNative = async (
+  route:
+    | '/.zashboard/bootstrap'
+    | '/.zashboard/bootstrap/ack'
+    | '/.zashboard/bootstrap/resume'
+    | '/.zashboard/bootstrap/recorder',
+  body: { nonce: string } | { session: string; recorder?: object | null },
+) => {
   const controller = new AbortController()
   const timer = window.setTimeout(() => controller.abort(), 5000)
   try {
@@ -66,7 +79,7 @@ const post = async (route: string, body: { nonce: string } | { session: string }
       body: JSON.stringify(body),
       signal: controller.signal,
     })
-    if (route.endsWith('/ack')) return response.status === 204
+    if (route.endsWith('/ack') || route.endsWith('/recorder')) return response.status === 204
     if (!response.ok || !response.headers.get('Content-Type')?.includes('application/json')) {
       throw new Error('Native launch unavailable')
     }
@@ -91,14 +104,14 @@ const activateGrant = (grant: NativeGrant) => {
   if (sessionStorage.getItem(nativeSessionKey) !== grant.session) {
     throw new Error('Temporary native session was not saved')
   }
-  activateNativeBackend(grant.backend)
+  activateNativeBackend(grant.backend, grant.session, grant.recorder)
 }
 
 const importProfile = async (nonce: string): Promise<BootstrapOutcome> => {
   try {
     sessionStorage.removeItem(nativeSessionKey)
     if (sessionStorage.getItem(nativeSessionKey) !== null) return 'import-failed'
-    const grant = decodeGrant(await post('/.zashboard/bootstrap', { nonce }))
+    const grant = decodeGrant(await postNative('/.zashboard/bootstrap', { nonce }))
     if (!grant || grant.session === nonce) return 'import-failed'
     activateGrant(grant)
   } catch {
@@ -107,7 +120,9 @@ const importProfile = async (nonce: string): Promise<BootstrapOutcome> => {
     return 'import-failed'
   }
   try {
-    return (await post('/.zashboard/bootstrap/ack', { nonce })) === true ? 'complete' : 'ack-failed'
+    return (await postNative('/.zashboard/bootstrap/ack', { nonce })) === true
+      ? 'complete'
+      : 'ack-failed'
   } catch {
     return 'ack-failed'
   }
@@ -115,7 +130,7 @@ const importProfile = async (nonce: string): Promise<BootstrapOutcome> => {
 
 const resumeProfile = async (session: string): Promise<BootstrapOutcome> => {
   try {
-    const grant = decodeGrant(await post('/.zashboard/bootstrap/resume', { session }))
+    const grant = decodeGrant(await postNative('/.zashboard/bootstrap/resume', { session }))
     if (grant && grant.session === session) {
       activateGrant(grant)
       return 'complete'

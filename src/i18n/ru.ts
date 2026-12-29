@@ -410,6 +410,10 @@ const ru: LANG_MESSAGE = {
   proxyOperationHistoryEnable: 'Записывать выбор в этом браузере',
   proxyOperationHistoryScope:
     'Записывается выбор в этом браузере. Ответ контроллера и последующее наблюдение не означают фактический маршрут трафика. Записи хранятся локально: до 90 дней, 5000 записей или 10 МиБ для всех серверов. Имена сохраняются при экспорте, кроме явных учётных данных.',
+  proxyOperationHistoryTemporaryScope:
+    'Временное подключение CLI: выборы и неподтверждённые отчёты хранятся только в памяти страницы. Обновление или выход их удаляет. На устройстве остаются только отчёты, подтверждённые Recorder. Историю страницы можно явно экспортировать в JSONL.',
+  proxyOperationHistoryClearTemporary: 'Очистить историю этой страницы',
+  proxyOperationHistoryClearTemporaryConfirm: 'Очистить временную историю операций этой страницы?',
   proxyOperationHistoryBinding: 'Привязка контроллера',
   proxyOperationHistoryCurrentBinding: 'Текущая привязка',
   proxyOperationHistoryPreviousBinding: 'Предыдущая привязка',

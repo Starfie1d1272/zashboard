@@ -10,7 +10,7 @@ import type { Proxy } from '@/types'
 import axios from 'axios'
 import { v4 as uuid } from 'uuid'
 import { computed, ref, watch } from 'vue'
-import { activeBackendHistoryBinding, activeUuid } from './setup'
+import { activeBackendHistoryBinding, activeUuid, isNativeBackend } from './setup'
 
 // Keep the recording preference on this browser, separate from settings sync/export.
 export const proxyOperationHistoryEnabled = useStorage(
@@ -139,7 +139,71 @@ type HistoryWrite =
 
 const receiptStamp = (event: StoredEvent) => event.outcome + ':' + (event.observedAt ?? '')
 
-const mutateHistory = async (write: HistoryWrite) => {
+const reviseEvent = (
+  previous: StoredEvent,
+  write: Extract<HistoryWrite, { event: StoredEvent }>,
+) => {
+  if (
+    write.kind === 'ack' &&
+    (!previous.delivery ||
+      previous.delivery.authority !== write.event.delivery?.authority ||
+      receiptStamp(previous) !== receiptStamp(write.event))
+  )
+    return
+  return write.kind === 'ack'
+    ? { ...previous, delivery: write.event.delivery }
+    : {
+        ...write.event,
+        delivery:
+          write.event.delivery && previous.delivery?.authority === write.event.delivery.authority
+            ? previous.delivery
+            : write.event.delivery,
+      }
+}
+
+// Disposable loopback origins can later be reused by another process. Native
+// selections and pending receipts must never be written to browser disk.
+export const proxyOperationHistoryTemporary = computed(() => isNativeBackend(activeUuid.value))
+const nativeEvents = new Map<string, StoredEvent>()
+let nativeBytes = 0
+const clearNative = () => {
+  nativeEvents.clear()
+  nativeBytes = 0
+}
+watch(
+  proxyOperationHistoryTemporary,
+  (temporary) => {
+    if (!temporary) clearNative()
+  },
+  { flush: 'sync' },
+)
+const mutateNativeHistory = (write: HistoryWrite) => {
+  if (write.kind === 'clear') {
+    clearNative()
+    return
+  }
+  if (write.kind !== 'prune') {
+    if (!write.recording() || eventBytes(write.event) > MAX_BYTES) return
+    const previous = nativeEvents.get(write.event.id)
+    const next = write.kind === 'append' ? write.event : previous && reviseEvent(previous, write)
+    if (!next) return
+    nativeBytes += eventBytes(next) - (previous ? eventBytes(previous) : 0)
+    nativeEvents.set(next.id, next)
+  }
+  const cutoff = new Date(Date.now() - RETENTION_MS).toISOString()
+  for (const [id, event] of nativeEvents) {
+    if (event.timestamp >= cutoff && nativeEvents.size <= MAX_EVENTS && nativeBytes <= MAX_BYTES)
+      break
+    nativeBytes -= eventBytes(event)
+    nativeEvents.delete(id)
+  }
+}
+
+const mutateHistory = async (write: HistoryWrite, temporary: boolean) => {
+  if (temporary) {
+    mutateNativeHistory(write)
+    return
+  }
   const db = await openDatabase()
   return new Promise<void>((resolve, reject) => {
     // Keep the byte/count budget atomic across updates and across open tabs.
@@ -197,24 +261,8 @@ const mutateHistory = async (write: HistoryWrite) => {
         // Never resurrect a receipt deleted by retention or by another tab.
         const previous = existing.result as StoredEvent | undefined
         if (!previous || !write.recording()) return
-        if (
-          write.kind === 'ack' &&
-          (!previous.delivery ||
-            previous.delivery.authority !== write.event.delivery?.authority ||
-            receiptStamp(previous) !== receiptStamp(write.event))
-        )
-          return
-        const next =
-          write.kind === 'ack'
-            ? { ...previous, delivery: write.event.delivery }
-            : {
-                ...write.event,
-                delivery:
-                  write.event.delivery &&
-                  previous.delivery?.authority === write.event.delivery.authority
-                    ? previous.delivery
-                    : write.event.delivery,
-              }
+        const next = reviseEvent(previous, write)
+        if (!next) return
         stats.bytes += eventBytes(next) - eventBytes(previous)
         events.put(next)
         prune()
@@ -223,8 +271,8 @@ const mutateHistory = async (write: HistoryWrite) => {
   })
 }
 
-const save = (write: HistoryWrite) =>
-  mutateHistory(write).then(
+const save = (write: HistoryWrite, temporary: boolean) =>
+  mutateHistory(write, temporary).then(
     () => {
       proxyOperationHistoryError.value = false
     },
@@ -240,13 +288,17 @@ const beginOperation = (group: Proxy, requested: string, action: ProxyOperationE
   const id = backendId()
   const bindingId = proxyOperationHistoryBinding.value
   if (!proxyOperationHistoryEnabled.value || !id || !bindingId) return
+  const temporary = isNativeBackend(id)
   const epoch = historyGeneration
   const backendEpoch = backendGeneration
   const sameBackend = () =>
     backendEpoch === backendGeneration &&
     id === backendId() &&
     bindingId === proxyOperationHistoryBinding.value
-  const recording = () => proxyOperationHistoryEnabled.value && epoch === historyGeneration
+  const recording = () =>
+    proxyOperationHistoryEnabled.value &&
+    epoch === historyGeneration &&
+    (!temporary || sameBackend())
   const authority = activeRecorder.value?.authority
   let event: StoredEvent = {
     schemaVersion: 1,
@@ -271,13 +323,13 @@ const beginOperation = (group: Proxy, requested: string, action: ProxyOperationE
   const queueDelivery = () => {
     if (authority) scheduleRecorderReceipts()
   }
-  let queued = save({ kind: 'append', event, recording }).then(queueDelivery)
+  let queued = save({ kind: 'append', event, recording }, temporary).then(queueDelivery)
   const update = (changes: Partial<ProxyOperationEvent>) => {
     if (!recording()) return
     event = { ...event, ...changes }
     const snapshot = event
     queued = queued.then(() =>
-      save({ kind: 'update', event: snapshot, recording }).then(queueDelivery),
+      save({ kind: 'update', event: snapshot, recording }, temporary).then(queueDelivery),
     )
   }
   let settled = false
@@ -322,14 +374,20 @@ const readStoredHistory = async (): Promise<StoredEvent[]> => {
   const epoch = backendGeneration
   const id = backendId()
   if (!id || !proxyOperationHistoryBinding.value) return []
-  await mutateHistory({ kind: 'prune' })
-  const db = await openDatabase()
-  const events = await new Promise<StoredEvent[]>((resolve, reject) => {
-    const tx = db.transaction(STORE, 'readonly')
-    const request = tx.objectStore(STORE).index('backendId').getAll(id)
-    request.onsuccess = () => resolve(request.result as StoredEvent[])
-    request.onerror = () => reject(request.error)
-  })
+  const temporary = isNativeBackend(id)
+  await mutateHistory({ kind: 'prune' }, temporary)
+  let events: StoredEvent[]
+  if (temporary) {
+    events = [...nativeEvents.values()].filter((event) => event.backendId === id)
+  } else {
+    const db = await openDatabase()
+    events = await new Promise<StoredEvent[]>((resolve, reject) => {
+      const tx = db.transaction(STORE, 'readonly')
+      const request = tx.objectStore(STORE).index('backendId').getAll(id)
+      request.onsuccess = () => resolve(request.result as StoredEvent[])
+      request.onerror = () => reject(request.error)
+    })
+  }
   return epoch === backendGeneration && id === backendId()
     ? events
         .sort((a, b) => a.timestamp.localeCompare(b.timestamp) || a.id.localeCompare(b.id))
@@ -381,6 +439,7 @@ const flushRecorderReceipts = async () => {
   const recorder = activeRecorder.value
   if (flushing || !recorder || !proxyOperationHistoryEnabled.value) return
   const generation = historyGeneration
+  const temporary = proxyOperationHistoryTemporary.value
   const isCurrent = () =>
     proxyOperationHistoryEnabled.value &&
     historyGeneration === generation &&
@@ -426,14 +485,17 @@ const flushRecorderReceipts = async () => {
         throw reason
       }
       retryAttempt = 0
-      await mutateHistory({
-        kind: 'ack',
-        event: {
-          ...event,
-          delivery: { authority: recorder.authority, acknowledged: receiptStamp(event) },
+      await mutateHistory(
+        {
+          kind: 'ack',
+          event: {
+            ...event,
+            delivery: { authority: recorder.authority, acknowledged: receiptStamp(event) },
+          },
+          recording: isCurrent,
         },
-        recording: isCurrent,
-      })
+        temporary,
+      )
     }
     if (pending.length > 50 && isCurrent()) needsDelivery = true
   } catch (reason) {
@@ -456,5 +518,5 @@ window.addEventListener('online', scheduleRecorderReceipts)
 
 export const clearProxyOperationHistory = () => {
   historyGeneration++
-  return mutateHistory({ kind: 'clear' })
+  return mutateHistory({ kind: 'clear' }, proxyOperationHistoryTemporary.value)
 }
