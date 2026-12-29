@@ -444,6 +444,23 @@ func TestManagedPairingGrant(t *testing.T) {
 		t.Fatalf("acknowledgement: %d", got)
 	}
 	status(requestID, "bound")
+	// A concurrent config writer holds the same lock; status must wait rather
+	// than assume the grant vanished, and add must not bypass that lock.
+	lock, e := configLock(config)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := cmd([]string{"add", "--config", config, "--id", "racing", "--url", "http://127.0.0.1:9099"}, io.Discard); e == nil {
+		t.Fatal("add bypassed shared config lock")
+	}
+	go func() { time.Sleep(300 * time.Millisecond); lock.Close() }()
+	var waiting bytes.Buffer
+	if e := cmd([]string{"pair-status", "--config", config, "--id", b.ID, "--request-id", requestID, "--wait", "2"}, &waiting); e != nil {
+		t.Fatalf("status failed to wait for busy config: %v", e)
+	}
+	if !strings.Contains(waiting.String(), `"state":"bound"`) {
+		t.Fatal("missing bound state after wait")
+	}
 	if got := exchange(origin, acknowledge); got != 200 {
 		t.Fatalf("ACK retry: %d", got)
 	}

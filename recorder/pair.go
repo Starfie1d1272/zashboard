@@ -36,8 +36,8 @@ func pairingData(c Config, b Backend) Data {
 	return Data{"version": 1, "baseUrl": base, "backendId": b.ID, "readToken": b.Read, "receiptToken": b.Receipt, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...)}
 }
 func grantPath(config, id string) string { return filepath.Join(filepath.Dir(config), ".pair-"+id) }
-func pairLock(config string) (*os.File, error) {
-	return lockJournal(filepath.Join(filepath.Dir(config), ".pair.lock"))
+func configLock(config string) (*os.File, error) {
+	return lockJournal(config + ".lock")
 }
 func managedGrantAvailable(config, id string) error {
 	raw, e := os.ReadFile(grantPath(config, id))
@@ -142,12 +142,32 @@ func (s service) exchange(w http.ResponseWriter, r *http.Request, b Backend) {
 	h := s.hist[b.ID]
 	h.Lock()
 	defer h.Unlock()
-	lock, e := pairLock(s.cfgPath)
+	// A concurrent status poll briefly holds the same lock. Give it a bounded
+	// opportunity to finish before returning a recoverable busy response.
+	lock, e := configLock(s.cfgPath)
+	deadline := time.Now().Add(400 * time.Millisecond)
+	for e != nil && time.Now().Before(deadline) {
+		time.Sleep(25 * time.Millisecond)
+		lock, e = configLock(s.cfgPath)
+	}
 	if e != nil {
 		fail(w, 503, "pairing_state_busy")
 		return
 	}
 	defer lock.Close()
+	if s.cfgPath != "" {
+		disk, e := readConfig(s.cfgPath)
+		if e != nil {
+			fail(w, 503, "configuration_unavailable")
+			return
+		}
+		current, e := backend(disk, b.ID)
+		if e != nil || current.URL != b.URL || !slices.Contains(current.Origins, r.Header.Get("Origin")) {
+			fail(w, 403, "origin_denied")
+			return
+		}
+		b = current
+	}
 	path := grantPath(s.cfgPath, b.ID)
 	raw, e := os.ReadFile(path)
 	var g grant
@@ -241,26 +261,32 @@ func pairStatus(path, id, requestID string, wait int, out io.Writer) error {
 	}
 	deadline := time.Now().Add(time.Duration(wait) * time.Second)
 	for {
-		state := "unknown"
-		var g grant
-		if raw, e := os.ReadFile(grantPath(path, id)); e == nil && json.Unmarshal(raw, &g) == nil && g.RequestID == requestID {
-			state = g.State
-			if time.Now().After(g.Expires) {
-				state = "expired"
-			}
-		}
-		if state == "expired" {
-			// Recheck under the same issuance/exchange lock before removing the
-			// expired state, so a newly issued request cannot be erased.
-			if lock, e := pairLock(path); e == nil {
-				var current grant
-				if raw, e := os.ReadFile(grantPath(path, id)); e == nil &&
-					json.Unmarshal(raw, &current) == nil && current.RequestID == requestID &&
-					time.Now().After(current.Expires) {
-					_ = os.Remove(grantPath(path, id))
+		state := "unavailable"
+		if lock, e := configLock(path); e == nil {
+			// Read under the same lock as every config/grant write. Busy or
+			// transient read errors keep waiting rather than reporting unknown.
+			if c, e := readConfig(path); e == nil {
+				if _, e := backend(c, id); e != nil {
+					state = "unknown"
+				} else {
+					raw, e := os.ReadFile(grantPath(path, id))
+					var g grant
+					switch {
+					case os.IsNotExist(e):
+						state = "unknown"
+					case e != nil || json.Unmarshal(raw, &g) != nil:
+						// A corrupt or temporarily unreadable file is not proof of absence.
+					case g.RequestID != requestID:
+						state = "unknown"
+					case time.Now().After(g.Expires):
+						state = "expired"
+						_ = os.Remove(grantPath(path, id))
+					case g.State == "issued" || g.State == "exchanged" || g.State == "bound":
+						state = g.State
+					}
 				}
-				lock.Close()
 			}
+			lock.Close()
 		}
 		if state == "bound" || state == "expired" || state == "unknown" || !time.Now().Before(deadline) {
 			if e := json.NewEncoder(out).Encode(Data{"requestId": requestID, "backendId": id, "state": state}); e != nil {
@@ -271,6 +297,6 @@ func pairStatus(path, id, requestID string, wait int, out io.Writer) error {
 			}
 			return fmt.Errorf("managed pairing not confirmed: %s", state)
 		}
-		time.Sleep(200 * time.Millisecond)
+		time.Sleep(min(200*time.Millisecond, time.Until(deadline)))
 	}
 }

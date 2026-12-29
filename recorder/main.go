@@ -69,6 +69,14 @@ func cmd(args []string, out io.Writer) error {
 		return nil
 	}
 	if args[0] == "init" {
+		if e := os.MkdirAll(filepath.Dir(*p), 0700); e != nil {
+			return e
+		}
+		lock, e := configLock(*p)
+		if e != nil {
+			return errors.New("configuration is busy")
+		}
+		defer lock.Close()
 		if _, e := os.Stat(*p); e == nil {
 			return errors.New("configuration already exists (not overwritten)")
 		} else if !os.IsNotExist(e) {
@@ -79,7 +87,7 @@ func cmd(args []string, out io.Writer) error {
 	}
 	var c Config
 	var e error
-	if args[0] != "query" || *u == "" {
+	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && (args[0] != "query" || *u == "") {
 		c, e = readConfig(*p)
 		if e != nil {
 			return e
@@ -87,6 +95,15 @@ func cmd(args []string, out io.Writer) error {
 	}
 	switch args[0] {
 	case "add":
+		lock, e := configLock(*p)
+		if e != nil {
+			return errors.New("configuration is busy")
+		}
+		defer lock.Close()
+		c, e = readConfig(*p)
+		if e != nil {
+			return e
+		}
 		v, e := safeURL(*u)
 		if e != nil {
 			return e
@@ -122,7 +139,7 @@ func cmd(args []string, out io.Writer) error {
 		if !browserOrigin(*origin) {
 			return errors.New("expected exact HTTPS or loopback origin")
 		}
-		lock, e := pairLock(*p)
+		lock, e := configLock(*p)
 		if e != nil {
 			return errors.New("pairing state is busy")
 		}
@@ -188,9 +205,6 @@ func cmd(args []string, out io.Writer) error {
 		}
 		return errors.New("unknown backend")
 	case "pair-status":
-		if _, e := backend(c, *id); e != nil {
-			return e
-		}
 		return pairStatus(*p, *id, *requestID, *wait, out)
 	case "serve":
 		return serve(*p, c)
