@@ -96,9 +96,34 @@ type buildInfo struct {
 	Version string `json:"version"`
 	Commit  string `json:"commit"`
 	Channel string `json:"channel"`
+	Edition string `json:"edition,omitempty"`
 }
 
-func releaseInfo() buildInfo { return buildInfo{buildVersion, buildCommit, buildChannel} }
+func localEdition() string {
+	if len(fullUIArchive) > 0 {
+		return "full"
+	}
+	return "headless"
+}
+
+func releaseInfo() buildInfo {
+	return buildInfo{Version: buildVersion, Commit: buildCommit, Channel: buildChannel, Edition: localEdition()}
+}
+
+func editionHelp() string {
+	if localEdition() == "full" {
+		return "Local edition: full; embedded UI serve/export available."
+	}
+	return "Local edition: headless; local UI serve/export require the Full build. Controller UI update is separate."
+}
+
+func commandHelp(domain string) (string, bool) {
+	s, ok := help[domain]
+	if ok && domain == "ui" {
+		s = editionHelp() + "\n" + s
+	}
+	return s, ok
+}
 
 func (a *application) parse(args []string) ([]string, *commandError) {
 	a.timeout = 5 * time.Second
@@ -217,7 +242,7 @@ Feedback stays local, never auto-uploads, and expires after 30 days. Review expo
 
 func (a *application) dispatch(ctx context.Context, args []string) result {
 	if len(args) == 0 || (len(args) == 1 && oneOf(args[0], "help", "--help", "-h")) {
-		s := rootHelp
+		s := rootHelp + "\n" + editionHelp()
 		if hintsEnabled() {
 			s += "\nDevelopment candidate: record reproducible CLI friction with zashboard feedback add."
 		}
@@ -227,12 +252,12 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 		return a.historyCommand(ctx, args[1:])
 	}
 	if len(args) >= 2 && oneOf(args[len(args)-1], "--help", "-h") {
-		if s, ok := help[args[0]]; ok {
+		if s, ok := commandHelp(args[0]); ok {
 			return verified("help", "", map[string]string{"help": s}, s)
 		}
 	}
 	if len(args) == 2 && args[0] == "help" {
-		if s, ok := help[args[1]]; ok {
+		if s, ok := commandHelp(args[1]); ok {
 			return verified("help", "", map[string]string{"help": s}, s)
 		}
 	}
@@ -241,7 +266,7 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 		if len(args) != 1 {
 			return invalid("version", "Usage: zashboard version")
 		}
-		return verified("version", "", releaseInfo(), fmt.Sprintf("zashboard %s (%s, %s)", buildVersion, buildCommit, buildChannel))
+		return verified("version", "", releaseInfo(), fmt.Sprintf("zashboard %s (%s, %s, %s)", buildVersion, buildCommit, buildChannel, localEdition()))
 	case "profile":
 		return a.profileCommand(args[1:])
 	case "status", "capabilities":
