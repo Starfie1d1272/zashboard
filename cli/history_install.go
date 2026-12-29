@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"fmt"
 	"io"
 	"os"
@@ -125,6 +126,19 @@ func (a *application) historyInstall(_ context.Context, args []string) result {
 		if e != nil || !info.Mode().IsRegular() || !privateStateFile(path, info) {
 			return failed(op, "", failure("installer_stage", "Staged installer files are not private to the current account"))
 		}
+	}
+	// Verify that the copied compatibility entrypoint identifies the same
+	// source revision and Recorder protocol before any supervisor action.
+	if buildCommit == "unknown" {
+		return failed(op, "", failure("installer_build", "Use a versioned Full build produced by cli/build.sh"))
+	}
+	var metadata struct {
+		Protocol int    `json:"protocolVersion"`
+		Revision string `json:"vcs.revision"`
+	}
+	info, err := exec.Command(candidate, "version", "--json").Output()
+	if err != nil || json.Unmarshal(info, &metadata) != nil || metadata.Protocol != 1 || metadata.Revision != buildCommit {
+		return failed(op, "", failure("installer_build", "Staged Recorder companion does not match this product build"))
 	}
 	argv := []string{scriptPath, "--non-interactive", "--sha256", digest}
 	if runtime.GOOS == "windows" {

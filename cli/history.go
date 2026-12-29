@@ -16,7 +16,7 @@ import (
 const historyHelp = `zashboard history init|add|config|serve|status|doctor|capabilities|diagnose|overview|query|verify|migration-check|export-legacy|pair|pair-status|version
 zashboard history service install|update|status|start|stop|uninstall
 
-History uses the existing Recorder configuration and backend IDs (--config, --id), not the live Controller profile store. Run history COMMAND --help for the original command options. Query --all streams the original Recorder events; with --json each event has a versioned CLI envelope followed by a summary. Recorder protocol versions remain separate from the product version.`
+History uses the existing Recorder configuration and backend IDs (--config, --id), not the live Controller profile store. Run history COMMAND --help for the original command options. Query --all streams the original Recorder events; with --json each event has a versioned CLI envelope followed by a summary. Recorder protocol versions remain separate from the product version. Global --timeout controls live Controller and service-state operations; Recorder commands retain their original request and wait limits.`
 
 func isRecorderAlias(arg string) bool {
 	name := strings.ToLower(filepath.Base(arg))
@@ -84,7 +84,7 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 		return verified("help", "", map[string]string{"help": historyHelp}, historyHelp)
 	}
 	if args[0] == "service" {
-		if len(args) == 1 || oneOf(args[1], "--help", "-h", "help") {
+		if len(args) == 1 || oneOf(args[1], "--help", "-h", "help") || oneOf(args[len(args)-1], "--help", "-h") {
 			s := historyInstallHelp + "\n" + recorderServiceHelp
 			return verified("help", "", map[string]string{"help": s}, s)
 		}
@@ -114,7 +114,7 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 		return invalid("history", historyHelp)
 	}
 	streaming := false
-	if args[0] == "query" {
+	if args[0] == "query" && !oneOf(args[len(args)-1], "--help", "-h") {
 		for _, arg := range args[1:] {
 			if oneOf(arg, "--all", "-all", "--all=true", "-all=true") {
 				streaming = true
