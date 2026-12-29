@@ -38,7 +38,7 @@ func ExitCode(e error) int {
 func cmd(args []string, out io.Writer) error {
 	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
 		_, e := fmt.Fprintln(out, `zashboard-recorder: native runtime history CLI
-Commands: init add config serve status doctor capabilities diagnose overview query verify migration-check export-legacy pair pair-status version
+Commands: init add config serve status doctor capabilities diagnose overview query verify migration-check export-legacy pair pair-status pair-cancel version
 Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collection.`)
 		return e
 	}
@@ -47,6 +47,8 @@ Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collect
 		return agentReadCommand(args, out)
 	case "config":
 		return configCommand(args[1:], out)
+	case "pair-cancel":
+		return pairCancelCommand(args[1:], out)
 	case "verify", "migration-check":
 		return offlineCheckCommand(args, out)
 	}

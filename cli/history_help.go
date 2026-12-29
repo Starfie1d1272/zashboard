@@ -26,6 +26,7 @@ var historyCommandHelp = map[string]string{
 	"export-legacy":   "zashboard history export-legacy " + localHistoryScope + " --output NEW_FILE\nExport verified retained journal data, never overwrite.",
 	"pair":            "zashboard [--json] history pair " + localHistoryScope + " --origin EXACT_ORIGIN [--dashboard URL] [--controller-alias URL] (--managed-link | --link)\nIssue a short-lived one-use browser link. Managed links are for the registered local Controller and Dashboard; the resulting requestId can be checked with pair-status. Do not log or forward the link unnecessarily.",
 	"pair-status":     "zashboard history pair-status " + localHistoryScope + " --request-id ID [--wait SECONDS]\nBound means the browser acknowledged the authorization; pending/unknown is not success.",
+	"pair-cancel":     "zashboard history pair-cancel " + localHistoryScope + " --request-id ID\nCancel only that unfinished managed request; no token, origin or existing binding is revoked. An exchanged request may already have issued credentials.",
 	"version":         "zashboard [--json] history version\nRecorder protocol identity and exact unified product build.",
 }
 

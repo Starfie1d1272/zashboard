@@ -80,6 +80,12 @@ try {
   }, { timeout: 10000, interval: 200 }), 'real Recorder ready')
 
   const seed = await startBrowser()
+  const cancelled = await issue()
+  const cancelResult = await cli(['pair-cancel', '--id', id, '--request-id', cancelled.requestId])
+  assert.equal(JSON.parse(cancelResult.stdout).state, 'cancelled')
+  await page.goto(cancelled.url)
+  assert.equal((await status(cancelled.requestId, 0)).state, 'cancelled')
+  await page.goto('about:blank')
   const first = await issue()
   assert.equal((await status(first.requestId, 0)).state, 'issued')
   const waiting = status(first.requestId, 15)

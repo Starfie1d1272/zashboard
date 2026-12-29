@@ -19,13 +19,14 @@ import (
 )
 
 type grant struct {
-	Digest     string
-	Expires    time.Time
-	Origin     string
-	Controller string `json:",omitempty"`
-	RequestID  string `json:",omitempty"`
-	State      string `json:",omitempty"`
-	AckDigest  string `json:",omitempty"`
+	Digest                       string
+	Expires                      time.Time
+	Origin                       string
+	Controller                   string `json:",omitempty"`
+	RequestID                    string `json:",omitempty"`
+	State                        string `json:",omitempty"`
+	AckDigest                    string `json:",omitempty"`
+	CredentialsMayHaveBeenIssued bool   `json:",omitempty"`
 }
 
 func pairingData(c Config, b Backend) Data {
@@ -48,7 +49,7 @@ func managedGrantAvailable(config, id string) error {
 		return e
 	}
 	var old grant
-	if json.Unmarshal(raw, &old) != nil || (time.Now().Before(old.Expires) && old.State != "bound") {
+	if json.Unmarshal(raw, &old) != nil || (time.Now().Before(old.Expires) && old.State != "bound" && old.State != "cancelled") {
 		return errors.New("an authorization is already pending")
 	}
 	return nil
@@ -281,14 +282,14 @@ func pairStatus(path, id, requestID string, wait int, out io.Writer) error {
 					case time.Now().After(g.Expires):
 						state = "expired"
 						_ = os.Remove(grantPath(path, id))
-					case g.State == "issued" || g.State == "exchanged" || g.State == "bound":
+					case g.State == "issued" || g.State == "exchanged" || g.State == "bound" || g.State == "cancelled":
 						state = g.State
 					}
 				}
 			}
 			lock.Close()
 		}
-		if state == "bound" || state == "expired" || state == "unknown" || !time.Now().Before(deadline) {
+		if state == "bound" || state == "cancelled" || state == "expired" || state == "unknown" || !time.Now().Before(deadline) {
 			if e := json.NewEncoder(out).Encode(Data{"requestId": requestID, "backendId": id, "state": state}); e != nil {
 				return e
 			}

@@ -13,7 +13,7 @@ import (
 	recorder "github.com/Starfie1d1272/zashboard/recorder/core"
 )
 
-const historyHelp = `zashboard history init|add|config|serve|status|doctor|capabilities|diagnose|overview|query|verify|migration-check|export-legacy|pair|pair-status|version
+const historyHelp = `zashboard history init|add|config|serve|status|doctor|capabilities|diagnose|overview|query|verify|migration-check|export-legacy|pair|pair-status|pair-cancel|version
 zashboard history service install|update|status|start|stop|uninstall
 
 History uses the existing Recorder configuration and backend IDs (--config, --id), not the live Controller profile store. Run history COMMAND --help for the original command options. Query --all streams the original Recorder events; with --json each event has a versioned CLI envelope followed by a summary. Recorder protocol versions remain separate from the product version. Global --timeout controls live Controller and service-state operations; Recorder commands retain their original request and wait limits.`
@@ -110,7 +110,7 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 	if a.profileID != "" {
 		return invalid(op, "History uses Recorder --id and --config, not --profile; only history service install may select a Controller profile")
 	}
-	if !oneOf(args[0], "init", "add", "config", "serve", "status", "doctor", "capabilities", "diagnose", "overview", "query", "verify", "migration-check", "export-legacy", "pair", "pair-status", "version") {
+	if !oneOf(args[0], "init", "add", "config", "serve", "status", "doctor", "capabilities", "diagnose", "overview", "query", "verify", "migration-check", "export-legacy", "pair", "pair-status", "pair-cancel", "version") {
 		return invalid("history", historyHelp)
 	}
 	if oneOf(args[len(args)-1], "--help", "-h") {
@@ -163,10 +163,25 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 				State string `json:"state"`
 			}
 			_ = json.Unmarshal(raw, &status)
-			if status.State == "expired" {
+			if status.State == "cancelled" {
+				err = failure("pairing_cancelled", "Recorder authorization request was cancelled")
+			} else if status.State == "expired" {
 				err = failure("pairing_expired", "Recorder authorization expired; explicitly issue a new link")
 			} else {
 				err = unknown("pairing_unconfirmed", "Recorder has not confirmed the browser binding; inspect pair-status before issuing another link")
+			}
+		} else if args[0] == "pair-cancel" && data != nil {
+			var cancellation struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal(raw, &cancellation)
+			switch cancellation.State {
+			case "bound":
+				err = failure("pairing_already_bound", "A confirmed browser binding cannot be cancelled")
+			case "expired":
+				err = failure("pairing_expired", "Recorder authorization request expired")
+			default:
+				err = unknown("pairing_cancel_unconfirmed", "No matching pending cancellation confirmed; inspect pair-status")
 			}
 		} else if recorder.ExitCode(e) == 3 {
 			err = unknown("recorder_degraded", "One or more configured Recorder backends are unavailable or degraded")

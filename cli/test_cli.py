@@ -147,6 +147,14 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     invoke('profile', 'use', 'a')
     assert invoke('status')['profile'] == 'a'
     calls_before_caps = len(first)
+    inventory = invoke('capabilities', '--local')
+    assert inventory['data']['scope'] == 'local' and inventory['data']['controllerCapabilities'] == 'unprobed'
+    edition = invoke('version')['data']['edition']
+    assert inventory['data']['build']['edition'] == edition and inventory['data']['embeddedUI'] == (edition == 'full')
+    assert 'pair-cancel' in inventory['data']['historyCommands'] and 'service' in inventory['data']['historyCommands']
+    assert 'groups' in inventory['data']['commands']
+    assert len(first) == calls_before_caps
+    invoke('capabilities', '--local', '--profile', 'a', expect=2)
     caps = invoke('capabilities')
     assert first[calls_before_caps:] == [('/controller/version', f'Bearer {TOKEN}'), ('/controller', f'Bearer {TOKEN}')]
     assert caps['data']['scope'] == 'controller' and caps['data']['discovery'] == 'version-and-root-only'
