@@ -182,7 +182,7 @@ var help = map[string]string{
 	"groups": groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
 	"rules": rulesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
 	"memory": memoryHelp, "logs": logsHelp, "config": configHelp, "dns": dnsHelp,
-	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": controllerUIHelp,
+	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": uiHelp,
 	"smart": smartWeightsHelp + "\n" + smartMaintenanceHelp,
 	"profile": `zashboard profile list
 zashboard profile show [ID]
@@ -264,7 +264,7 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 	case "core":
 		return a.coreCommand(ctx, args[1:])
 	case "ui":
-		return a.controllerUICommand(ctx, args[1:])
+		return a.uiCommand(ctx, args[1:])
 	case "smart":
 		if len(args) > 1 && args[1] == "weights" {
 			return a.smartWeights(ctx, args[2:])

@@ -15,4 +15,9 @@ if [ "$channel" = stable ] && [ -n "$(git status --porcelain --untracked-files=n
   echo 'Stable builds require a clean worktree' >&2
   exit 1
 fi
-CGO_ENABLED=0 go build -trimpath -ldflags "-X main.buildVersion=$version -X main.buildCommit=$commit -X main.buildChannel=$channel" -o "$output" .
+tags=
+if [ "${ZASHBOARD_FULL:-0}" = 1 ]; then
+  test -f ui-assets.zip || { echo 'Generate cli/ui-assets.zip first with scripts/package_cli_assets.py' >&2; exit 1; }
+  tags=full
+fi
+CGO_ENABLED=0 go build -tags="$tags" -trimpath -ldflags "-X main.buildVersion=$version -X main.buildCommit=$commit -X main.buildChannel=$channel" -o "$output" .
