@@ -315,6 +315,7 @@ const en = {
   runtimeBrowserHistory: 'Browser history',
   runtimeEnable: 'Enable',
   runtimeIntro: 'Keep more runtime evidence for agent analysis, even after closing the panel.',
+  runtimeInstallHint: 'Mihomo Native can open pairing after deployment. Other controllers need Recorder installed on their host.',
   runtimeInstall: 'Recorder installation guide',
   runtimeRecorderConnected: 'Recorder connected',
   runtimeRecorderUnavailable: 'Recorder unavailable · showing browser history',
