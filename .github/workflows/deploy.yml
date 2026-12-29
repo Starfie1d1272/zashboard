@@ -36,7 +36,7 @@ jobs:
       - run: pnpm type-check
       - uses: actions/setup-go@v6
         with:
-          go-version-file: recorder/go.mod
+          go-version: '1.26'
           cache: false
       - name: Build and verify no-fonts dashboard
         run: |
