@@ -319,7 +319,7 @@ const en = {
   runtimeOverviewIncomplete: 'Incomplete',
   runtimeOverviewTrend: '24-hour trend',
   runtimeOverview5m: '5 min/point · gray missing or incomplete',
-  runtimeOverviewMedian: 'Latency',
+  runtimeOverviewMedian: 'Median probe latency',
   runtimeOverviewMedianDetail: 'Median successful delay',
   runtimeOverviewRecording: 'Recording',
   runtimeOverviewState: {

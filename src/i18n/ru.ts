@@ -322,7 +322,7 @@ const ru: LANG_MESSAGE = {
   runtimeOverviewIncomplete: 'Неполно',
   runtimeOverviewTrend: 'Тренд за 24 часа',
   runtimeOverview5m: '5 мин/точка · серый — неполные данные',
-  runtimeOverviewMedian: 'Задержка',
+  runtimeOverviewMedian: 'Медиана задержки проб',
   runtimeOverviewMedianDetail: 'Медиана успешных задержек',
   runtimeOverviewRecording: 'Запись',
   runtimeOverviewState: {

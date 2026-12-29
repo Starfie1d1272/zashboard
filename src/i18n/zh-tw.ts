@@ -313,7 +313,7 @@ const zhTW: LANG_MESSAGE = {
   runtimeOverviewIncomplete: '不完整',
   runtimeOverviewTrend: '24 小時趨勢',
   runtimeOverview5m: '5 分鐘/點 · 灰色缺測或不完整',
-  runtimeOverviewMedian: '延遲',
+  runtimeOverviewMedian: '探測中位延遲',
   runtimeOverviewMedianDetail: '成功探測中位延遲',
   runtimeOverviewRecording: '記錄',
   runtimeOverviewState: {
