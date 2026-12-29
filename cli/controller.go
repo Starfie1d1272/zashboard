@@ -1,0 +1,184 @@
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/url"
+	"os"
+	"strings"
+	"time"
+	"unicode"
+)
+
+const bodyLimit = 8 << 20
+
+type controllerClient struct {
+	endpoint *url.URL
+	token    string
+	http     *http.Client
+}
+
+func newController(p profile, timeout time.Duration) (*controllerClient, *commandError) {
+	endpoint := &url.URL{Scheme: "http", Host: "controller"}
+	tr := http.DefaultTransport.(*http.Transport).Clone()
+	tr.Proxy = nil
+	if p.Transport == "http" {
+		endpoint, _ = url.Parse(p.Endpoint)
+	} else {
+		dial, e := localDial(p)
+		if e != nil {
+			return nil, e
+		}
+		tr.DialContext = dial
+	}
+	var token string
+	if p.TokenEnv != "" {
+		token = os.Getenv(p.TokenEnv)
+		if token == "" {
+			return nil, failure("credential_missing", "Set the environment variable named by this profile’s tokenEnv field")
+		}
+		if len(token) > 4096 || strings.IndexFunc(token, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+			return nil, failure("credential_invalid", "Controller credential must contain printable non-space ASCII characters")
+		}
+	}
+	return &controllerClient{endpoint: endpoint, token: token, http: &http.Client{Transport: tr, Timeout: timeout,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}}, nil
+}
+
+func (c *controllerClient) request(ctx context.Context, method string, segments []string, query url.Values, body any, dst any) *commandError {
+	u := *c.endpoint
+	path, escaped := strings.TrimRight(u.Path, "/"), strings.TrimRight(u.EscapedPath(), "/")
+	for _, s := range segments {
+		if s == "" || s == "." || s == ".." || strings.ContainsAny(s, "\x00\r\n") {
+			return usage("Invalid Controller path segment")
+		}
+		path += "/" + s
+		escaped += "/" + url.PathEscape(s)
+	}
+	if path == "" {
+		path = "/"
+		escaped = "/"
+	}
+	u.Path, u.RawPath, u.RawQuery = path, escaped, query.Encode()
+	var content io.Reader
+	if body != nil {
+		data, err := json.Marshal(body)
+		if err != nil {
+			return failure("invalid_request", "Could not encode the Controller request")
+		}
+		content = bytes.NewReader(data)
+	}
+	req, err := http.NewRequestWithContext(ctx, method, u.String(), content)
+	if err != nil {
+		return failure("invalid_request", "Could not create the Controller request")
+	}
+	req.Header.Set("Accept", "application/json")
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if c.token != "" {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	}
+	resp, err := c.http.Do(req)
+	if err != nil {
+		var n net.Error
+		if errors.Is(err, context.Canceled) {
+			return unknown("cancelled", "Controller request was cancelled")
+		}
+		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &n) && n.Timeout()) {
+			return unknown("timeout", "Controller request timed out; verify the selected profile and Controller")
+		}
+		return unknown("transport", "Cannot reach the Controller with this profile; verify address, transport and TLS")
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		var e *commandError
+		switch resp.StatusCode {
+		case 401, 403:
+			e = failure("unauthorized", "Controller rejected authentication; verify the selected profile credential")
+		case 404:
+			e = failure("not_found", "Controller route or requested resource was not found")
+		case 405:
+			e = failure("method_not_allowed", "Controller does not allow this method")
+		default:
+			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
+				e = failure("redirect", "Controller returned a redirect; configure its final address explicitly")
+			} else {
+				e = failure("controller_http_error", fmt.Sprintf("Controller returned HTTP %d", resp.StatusCode))
+			}
+		}
+		e.HTTPStatus = resp.StatusCode
+		return e
+	}
+	if dst == nil {
+		return nil
+	}
+	data, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
+	if err != nil || len(data) > bodyLimit || json.Unmarshal(data, dst) != nil {
+		return unknown("invalid_response", "Controller response was unreadable or did not match the expected shape")
+	}
+	return nil
+}
+
+type controllerVersion struct {
+	Version string `json:"version"`
+	Meta    bool   `json:"meta"`
+	Smart   bool   `json:"smart"`
+}
+
+func (v controllerVersion) family() string {
+	if v.Smart {
+		return "mihomo-smart"
+	}
+	if v.Meta {
+		return "mihomo"
+	}
+	return "unknown"
+}
+
+type readEvidence struct {
+	Method string `json:"method"`
+	Route  string `json:"route"`
+	State  string `json:"state"`
+}
+
+func (a *application) observe(ctx context.Context, op string) result {
+	p, c, e := a.target()
+	if e != nil {
+		return failed(op, p.ID, e)
+	}
+	defer c.http.CloseIdleConnections()
+	var version controllerVersion
+	e = c.request(ctx, http.MethodGet, []string{"version"}, nil, nil, &version)
+	if e == nil && (version.Version == "" || len(version.Version) > 128 || strings.IndexFunc(version.Version, unicode.IsControl) >= 0 || (c.token != "" && strings.Contains(version.Version, c.token))) {
+		e = unknown("invalid_version", "Controller did not supply usable version evidence")
+	}
+	if e != nil {
+		return failed(op, p.ID, e)
+	}
+	ev := []readEvidence{{"GET", "/version", "verified"}}
+	if op == "status" {
+		r := verified(op, p.ID, map[string]any{"reachable": true, "version": version.Version, "family": version.family()}, fmt.Sprintf("%s: reachable, %s %s", p.ID, version.family(), version.Version))
+		r.Evidence = ev
+		return r
+	}
+	// Capabilities describe verified API reads, never inferred mutation safety.
+	var identity struct {
+		Hello string `json:"hello"`
+	}
+	rootState := "unknown"
+	if e = c.request(ctx, http.MethodGet, nil, nil, nil, &identity); e == nil && identity.Hello != "" {
+		rootState = "verified"
+	}
+	ev = append(ev, readEvidence{"GET", "/", rootState})
+	data := map[string]any{"version": version.Version, "family": version.family(), "reads": ev, "writes": "unknown"}
+	r := verified(op, p.ID, data, fmt.Sprintf("%s: version read verified; Controller root %s; writes unknown", p.ID, rootState))
+	r.Evidence = ev
+	return r
+}

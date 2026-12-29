@@ -1,0 +1,27 @@
+# Zashboard CLI (development)
+
+The native CLI talks to a running Mihomo Controller directly. It does not start the core, require a dashboard, or install a service. This initial candidate is read-only against the Controller; profile and feedback changes are local.
+
+## Build and first use
+
+From the repository root, with Go 1.26 and Python 3 available:
+
+~~~sh
+cli/build.sh /tmp/zashboard development
+/tmp/zashboard version
+/tmp/zashboard profile add local --url http://127.0.0.1:9090 --token-env MIHOMO_TOKEN
+/tmp/zashboard --profile local --json status
+/tmp/zashboard --profile local --json capabilities
+~~~
+
+Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The client does not follow redirects or send requests through environment proxies.
+
+Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
+
+## Output contract
+
+`--json` returns one JSON object with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified, `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities are discovered conservatively from GET requests; writes remain unknown in this candidate.
+
+## Development feedback
+
+Use `zashboard feedback add --help` to report friction with expected/observed behavior, a blocker and an improvement. For automated use prefer `feedback add --stdin` with an explicit `{"expected":"…","observed":"…","blocker":"…","suggestion":"…","domain":"status","state":"unknown"}` object. Never include raw command arguments, credentials, node/connection details or live configs. Entries retain the build identity, are local only and expire after 30 days (up to 64 entries). `feedback export` produces JSONL with coarse dates and best-effort redaction; review it before sharing. Nothing submits an Issue automatically. `ZASHBOARD_FEEDBACK_HINT=0` disables candidate hints; stable builds never emit them.

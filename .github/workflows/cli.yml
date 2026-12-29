@@ -1,0 +1,60 @@
+name: CLI
+
+on:
+  pull_request:
+    paths: ['cli/**', '.github/workflows/cli.yml', 'package.json']
+  push:
+    branches: [main]
+    paths: ['cli/**', '.github/workflows/cli.yml', 'package.json']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  native-cli:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: ubuntu-latest
+            goos: linux
+          - runner: macos-latest
+            goos: darwin
+          - runner: windows-latest
+            goos: windows
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 5
+    env:
+      PYTHON: python
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - uses: actions/setup-go@v6
+        with:
+          go-version: "1.26"
+          cache-dependency-path: cli/go.sum
+      - name: Check native CLI and local transports
+        working-directory: cli
+        run: go vet ./... && go test ./...
+      - name: Exercise the versioned executable
+        run: |
+          bin="$(mktemp -d)/zashboard"
+          if [ "${{ matrix.goos }}" = windows ]; then bin="$bin.exe"; fi
+          cli/build.sh "$bin" development
+          python cli/test_cli.py "$bin"
+      - name: Cross build each target architecture
+        run: |
+          dir="$(mktemp -d)"
+          for arch in amd64 arm64; do
+            bin="$dir/zashboard-$arch"
+            if [ "${{ matrix.goos }}" = windows ]; then bin="$bin.exe"; fi
+            GOOS='${{ matrix.goos }}' GOARCH="$arch" cli/build.sh "$bin" development
+          done
