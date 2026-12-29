@@ -323,6 +323,7 @@ const ru: LANG_MESSAGE = {
   runtimeRecorderConnected: 'Recorder подключён',
   runtimeRecorderUnavailable: 'Recorder недоступен · история браузера',
   runtimeRecorderChecking: 'Проверка Recorder',
+  runtimeRecorderStorageError: 'Не удалось прочитать или сохранить авторизацию регистратора',
   runtimeRecorderAbsent: 'Запись устройства не включена',
   runtimeGrantFrom: 'Разрешить подключение: {recorder}',
   runtimePairing: 'Вставьте JSON авторизации Recorder',

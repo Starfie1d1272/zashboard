@@ -314,6 +314,7 @@ const zhTW: LANG_MESSAGE = {
   runtimeRecorderConnected: '記錄器已連線',
   runtimeRecorderUnavailable: '記錄器不可用 · 顯示瀏覽器歷史',
   runtimeRecorderChecking: '正在檢查記錄器',
+  runtimeRecorderStorageError: '瀏覽器無法讀取或儲存記錄器授權',
   runtimeRecorderAbsent: '尚未啟用裝置記錄',
   runtimeGrantFrom: '授權連線記錄器：{recorder}',
   runtimePairing: '貼上記錄器授權 JSON',

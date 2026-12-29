@@ -314,6 +314,7 @@ const zh: LANG_MESSAGE = {
   runtimeRecorderConnected: '记录器已连接',
   runtimeRecorderUnavailable: '记录器不可用 · 显示浏览器历史',
   runtimeRecorderChecking: '正在检查记录器',
+  runtimeRecorderStorageError: '浏览器无法读取或保存记录器授权',
   runtimeRecorderAbsent: '未启用设备记录',
   runtimeGrantFrom: '授权连接记录器：{recorder}',
   runtimePairing: '粘贴记录器授权 JSON',

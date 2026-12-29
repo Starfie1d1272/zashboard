@@ -32,7 +32,7 @@ const openHistory = async (page, url) => {
   await page.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`)
 }
 
-const scenario = async (quota) => {
+const scenario = async (mode) => {
   const mock = await createMockServer({ groups: 4, nodes: 8, connections: 2 })
   const app = await serveDirectory(dist)
   const server = createServer((req, res) => {
@@ -70,26 +70,64 @@ const scenario = async (quota) => {
         localStorage.setItem('config/language', 'en-US');
       `,
     })
-    if (quota) await page.call('Page.addScriptToEvaluateOnNewDocument', {
+    if (mode === 'quota') await page.call('Page.addScriptToEvaluateOnNewDocument', {
       source: `const write = Storage.prototype.setItem; Storage.prototype.setItem = function(k, v) {
         if (k === ${JSON.stringify(key)}) throw new DOMException('synthetic quota', 'QuotaExceededError');
         return write.call(this, k, v);
       };`,
     })
+    if (mode === 'blocked') await page.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function(name, ...args) {
+        if (name === 'runtime-history-recorder') throw new DOMException('synthetic failure', 'InvalidStateError');
+        return open.call(this, name, ...args);
+      };`,
+    })
+    if (mode === 'legacy') {
+      const legacy = JSON.stringify({ [uuid]: { version: 1, baseUrl, backendId: id, controllerUrl: mock.url, readToken: token, receiptToken, authority: uuid } })
+      await page.call('Page.addScriptToEvaluateOnNewDocument', {
+        source: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(legacy)});`,
+      })
+      await openHistory(page, app.url)
+      await wait(() => text(page, 'Recorder connected'), 'migrated legacy binding')
+      assert.equal(await page.evaluate(`localStorage.getItem(${JSON.stringify(key)})`), null, 'committed legacy removed')
+      await button(page, 'Disconnect this browser')
+      await wait(() => text(page, 'Device recording not enabled'), 'disconnected')
+      // Replayed stale legacy data after interruption must never resurrect a removed binding.
+      await page.close()
+      page = await browser.newPage()
+      await page.call('Page.addScriptToEvaluateOnNewDocument', {
+        source: `localStorage.setItem(${JSON.stringify(key)}, ${JSON.stringify(legacy)});`,
+      })
+      await openHistory(page, app.url)
+      await wait(() => text(page, 'Device recording not enabled'), 'disconnect survives stale legacy map')
+      assert.equal(pairs, 0)
+      console.log('PASS legacy migration: committed, removed, disconnect not resurrected')
+      return
+    }
     const grant = Buffer.from(JSON.stringify({ v: 1, baseUrl, backendId: id, code })).toString('base64url')
     await page.goto(app.url + '/#recorderPair=' + grant)
     await button(page, 'Connect recorder')
+    if (mode === 'blocked') {
+      await wait(() => text(page, 'Browser could not read or save Recorder authorization'), 'explicit persistence failure')
+      assert.equal(pairs, 0, 'storage failure must not redeem a single-use grant')
+      console.log('PASS blocked IndexedDB: no pairing consumed')
+      return
+    }
     await wait(() => text(page, 'Recorder connected'), 'initial pair')
     assert.equal(pairs, 1)
     await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier })
+    await page.goto(app.url + '/#/overview')
+    await page.evaluate('window.__recorderReloadMarker = true')
+    await page.reload()
+    await wait(() => page.evaluate('window.__recorderReloadMarker === undefined').catch(() => false), 'document recreated by reload')
     await openHistory(page, app.url)
-    await wait(() => text(page, 'Recorder connected'), 'pair restored after full navigation')
+    await wait(() => text(page, 'Recorder connected'), 'pair restored after full reload')
     await page.close()
     page = await browser.newPage()
     await openHistory(page, app.url)
     await wait(() => text(page, 'Recorder connected'), 'pair restored after closing and reopening the page')
     assert.equal(pairs, 1, 'no repeated pairing on reload or reopen')
-    console.log('PASS ' + (quota ? 'Recorder localStorage quota' : 'normal profile') + ': one pair, reload and reopen')
+    console.log('PASS ' + (mode === 'quota' ? 'Recorder localStorage quota' : 'normal profile') + ': one pair, reload and reopen')
   } finally {
     if (page) await page.close().catch(() => {})
     browser.close()
@@ -101,5 +139,7 @@ const scenario = async (quota) => {
   }
 }
 
-await scenario(false)
-await scenario(true)
+await scenario('normal')
+await scenario('quota')
+await scenario('blocked')
+await scenario('legacy')

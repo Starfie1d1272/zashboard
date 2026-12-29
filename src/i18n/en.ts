@@ -320,6 +320,7 @@ const en = {
   runtimeRecorderConnected: 'Recorder connected',
   runtimeRecorderUnavailable: 'Recorder unavailable · showing browser history',
   runtimeRecorderChecking: 'Checking recorder',
+  runtimeRecorderStorageError: 'Browser could not read or save Recorder authorization',
   runtimeRecorderAbsent: 'Device recording not enabled',
   runtimeGrantFrom: 'Authorize recorder: {recorder}',
   runtimePairing: 'Paste recorder authorization JSON',

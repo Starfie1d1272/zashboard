@@ -1,4 +1,3 @@
-import { useStorage } from '@/composables/use-storage'
 import { getUrlFromBackend } from '@/helper/utils'
 import { activeBackend, activeBackendHistoryBinding } from '@/store/setup'
 import { v4 as uuid } from 'uuid'
@@ -59,15 +58,14 @@ type RecorderBinding = {
 type SavedRecorder = RecorderBinding & { authority: string }
 type PairGrant = { v: 1; baseUrl: string; backendId: string; code: string }
 
-// Authorization stays on this browser and never enters settings sync/export.
-const savedRecorders = useStorage<Record<string, SavedRecorder>>(
-  'cache/runtime-history-recorders',
-  {},
-)
+// Authorization stays on this origin, separate from settings sync/export.
+const savedRecorders = shallowRef<Record<string, SavedRecorder>>({})
+export const recorderBindingsLoading = ref(true)
+export const recorderBindingsError = ref(false)
 export const pendingRecorderGrant = shallowRef<PairGrant>()
 
 export type RecorderErrorKind =
-  'receipt-rejected' | 'invalid' | 'backend-mismatch' | 'unauthorized' | 'unreachable'
+  'receipt-rejected' | 'invalid' | 'backend-mismatch' | 'unauthorized' | 'unreachable' | 'storage'
 export class RecorderError extends Error {
   constructor(readonly kind: RecorderErrorKind) {
     super(kind)
@@ -141,14 +139,160 @@ const decodeBinding = (value: unknown): RecorderBinding => {
   }
 }
 
+const validBindingKey = (id: string) =>
+  /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|ohos-local)$/i.test(id)
 const bindingKey = () => {
   const id = activeBackendHistoryBinding.value
-  return /^(?:[a-f\d]{8}(?:-[a-f\d]{4}){3}-[a-f\d]{12}|ohos-local)$/i.test(id) ? id : ''
+  return validBindingKey(id) ? id : ''
 }
 export const activeRecorder = computed(() => savedRecorders.value[bindingKey()])
-export const forgetActiveRecorder = () => {
+
+// Store one authoritative map in IndexedDB. An empty map is still a committed
+// state, so disconnecting the last binding cannot resurrect a migrated entry.
+const DB_NAME = 'runtime-history-recorder'
+const STORE = 'bindings'
+const STATE = 'state'
+const LEGACY = 'cache/runtime-history-recorders'
+type BindingState = { bindings: Record<string, SavedRecorder>; legacyDigest?: string }
+let database: Promise<IDBDatabase> | undefined
+const openBindings = () => {
+  database ??= new Promise<IDBDatabase>((resolve, reject) => {
+    const request = indexedDB.open(DB_NAME, 1)
+    let blocked = false
+    request.onupgradeneeded = () => request.result.createObjectStore(STORE)
+    request.onsuccess = () => {
+      const db = request.result
+      if (blocked) return db.close()
+      db.onversionchange = () => {
+        db.close()
+        database = undefined
+      }
+      resolve(db)
+    }
+    request.onerror = () => reject(request.error)
+    request.onblocked = () => {
+      blocked = true
+      reject(new RecorderError('storage'))
+    }
+  })
+  return database
+}
+const legacySnapshot = async () => {
+  const bindings: Record<string, SavedRecorder> = {}
+  let raw: string | null = null
+  try {
+    raw = localStorage.getItem(LEGACY)
+    if (raw === null) return { bindings, raw }
+    const entries = record(JSON.parse(raw))
+    if (!entries) return { bindings, raw }
+    let allValid = true
+    for (const [key, item] of Object.entries(entries)) {
+      try {
+        const authority = record(item)?.authority
+        if (!validBindingKey(key) || !safeId(authority)) throw new RecorderError('invalid')
+        bindings[key] = { ...decodeBinding(item), authority }
+      } catch {
+        allValid = false
+      }
+    }
+    // Remember only a digest, not a redundant copy of credentials. If removal
+    // was interrupted, a later load can remove the same migrated snapshot.
+    const digest = allValid && crypto.subtle
+      ? Array.from(new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw))))
+          .map((byte) => byte.toString(16).padStart(2, '0')).join('')
+      : undefined
+    return { bindings, raw, digest }
+  } catch {
+    // Do not erase malformed or inaccessible legacy data. Valid authoritative
+    // IndexedDB state still works even if localStorage is unavailable.
+    return { bindings, raw }
+  }
+}
+
+const persistBindings = async (
+  modify?: (bindings: Record<string, SavedRecorder>) => Record<string, SavedRecorder>,
+) => {
+  const legacy = await legacySnapshot()
+  const db = await openBindings()
+  const state = await new Promise<BindingState>((resolve, reject) => {
+    const tx = db.transaction(STORE, 'readwrite')
+    const store = tx.objectStore(STORE)
+    let next: BindingState
+    // A request's success is not durable until the transaction completes.
+    tx.oncomplete = () => resolve(next)
+    tx.onabort = tx.onerror = () => reject(new RecorderError('storage'))
+    const get = store.get(STATE)
+    get.onsuccess = () => {
+      try {
+        const previous: BindingState | undefined = get.result
+        next = previous ?? { bindings: legacy.bindings, legacyDigest: legacy.digest }
+        if (modify) next = { ...next, bindings: modify(next.bindings) }
+        if (!previous || modify) store.put(next, STATE)
+      } catch {
+        tx.abort()
+      }
+    }
+  })
+  if (legacy.digest && state.legacyDigest === legacy.digest) {
+    try {
+      if (localStorage.getItem(LEGACY) === legacy.raw) localStorage.removeItem(LEGACY)
+    } catch {
+      // The committed state is authoritative even if this cleanup is blocked.
+    }
+  }
+  return state.bindings
+}
+
+const bindingUpdates = (() => {
+  try {
+    return typeof BroadcastChannel !== 'undefined' ? new BroadcastChannel(DB_NAME) : undefined
+  } catch {
+    return undefined
+  }
+})()
+let bindingOperation = Promise.resolve()
+const serialize = <T>(operation: () => Promise<T>) => {
+  const result = bindingOperation.then(operation)
+  bindingOperation = result.then(() => {}, () => {})
+  return result
+}
+const restoreBindings = () => serialize(async () => {
+  try {
+    savedRecorders.value = await persistBindings()
+    recorderBindingsError.value = false
+  } catch {
+    database = undefined
+    recorderBindingsError.value = true
+  } finally {
+    recorderBindingsLoading.value = false
+  }
+})
+const restoringBindings = restoreBindings()
+bindingUpdates?.addEventListener('message', () => void restoreBindings())
+const updateBindings = async (
+  modify: (bindings: Record<string, SavedRecorder>) => Record<string, SavedRecorder>,
+  onCommit?: () => void,
+) => serialize(async () => {
+  try {
+    const committed = await persistBindings(modify)
+    onCommit?.()
+    savedRecorders.value = committed
+    recorderBindingsError.value = false
+    bindingUpdates?.postMessage(true)
+  } catch {
+    database = undefined
+    recorderBindingsError.value = true
+    throw new RecorderError('storage')
+  }
+})
+export const forgetActiveRecorder = async () => {
   const current = bindingKey()
-  if (current) delete savedRecorders.value[current]
+  if (!current) return
+  await updateBindings((bindings) => {
+    const next = { ...bindings }
+    delete next[current]
+    return next
+  })
 }
 
 const request = async (
@@ -231,6 +375,19 @@ export const connectRecorder = async (input: string | PairGrant) => {
   const controller = activeControllerUrl.value
   if (!key || !controller) throw new RecorderError('backend-mismatch')
 
+  await restoringBindings
+  if (recorderBindingsError.value) await restoreBindings()
+  // Probe a committed write before exchanging a single-use grant. No successful
+  // pairing is shown until the actual authorization is committed below.
+  try {
+    await serialize(() => persistBindings((bindings) => bindings))
+  } catch {
+    recorderBindingsError.value = true
+    throw new RecorderError('storage')
+  }
+  if (key !== bindingKey() || controller !== activeControllerUrl.value)
+    throw new RecorderError('backend-mismatch')
+
   let binding: RecorderBinding
   if (typeof input === 'string') {
     try {
@@ -251,11 +408,17 @@ export const connectRecorder = async (input: string | PairGrant) => {
   if (key !== bindingKey() || controller !== activeControllerUrl.value) {
     throw new RecorderError('backend-mismatch')
   }
-  const old = savedRecorders.value[key]
-  const authority =
-    old?.baseUrl === binding.baseUrl && old.backendId === binding.backendId ? old.authority : uuid()
-  savedRecorders.value[key] = { ...binding, authority, controllerAliases: capabilities.aliases }
-  if (typeof input !== 'string') pendingRecorderGrant.value = undefined
+  await updateBindings((bindings) => {
+    const old = bindings[key]
+    const authority =
+      old?.baseUrl === binding.baseUrl && old.backendId === binding.backendId ? old.authority : uuid()
+    return {
+      ...bindings,
+      [key]: { ...binding, authority, controllerAliases: capabilities.aliases },
+    }
+  }, () => {
+    if (typeof input !== 'string') pendingRecorderGrant.value = undefined
+  })
   return capabilities
 }
 
