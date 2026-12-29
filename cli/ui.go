@@ -18,10 +18,10 @@ import (
 	"time"
 )
 
-const uiHelp = controllerUIHelp + "\n" + `zashboard ui serve [--port 0]
+const uiHelp = controllerUIHelp + "\n" + `zashboard [--profile ID] ui serve [--port 0]
 zashboard ui export NEW_DIRECTORY
 
-Serve the embedded same-version dashboard on loopback until stopped, or export it to a new directory. These commands do not update/restart the Controller. Configure the browser independently; no Controller credential is put in a URL.`
+Serve the embedded same-version dashboard on loopback until stopped, or export it to a new directory. These commands do not update/restart the Controller. With an explicit HTTP(S) profile, the readiness URL includes a short-lived, one-use bootstrap nonce; the Controller credential is never put in a URL.`
 
 func embeddedUI() (*zip.Reader, *commandError) {
 	if len(fullUIArchive) == 0 {
@@ -79,37 +79,79 @@ func (a *application) uiCommand(ctx context.Context, args []string) result {
 	if e != nil {
 		return failed(op, "", e)
 	}
+	var bootstrap *uiBootstrap
+	if a.profileID != "" {
+		p, c, e := a.target()
+		if e != nil {
+			return failed(op, p.ID, e)
+		}
+		c.http.CloseIdleConnections()
+		if p.Transport != "http" {
+			return failed(op, p.ID, unsupported("A browser bootstrap requires an HTTP(S) Controller profile; use the CLI for sockets and named pipes"))
+		}
+		var err error
+		bootstrap, err = newUIBootstrap(p, c.token)
+		if err != nil {
+			return failed(op, p.ID, failure("ui_bootstrap", "Cannot create a secure bootstrap nonce"))
+		}
+	}
 	listener, err := net.Listen("tcp4", net.JoinHostPort("127.0.0.1", strconv.Itoa(*port)))
 	if err != nil {
 		return failed(op, "", failure("ui_listen", "Cannot bind the requested loopback port"))
 	}
 	defer listener.Close()
 	addr := listener.Addr().String()
-	server := &http.Server{Handler: uiHandler(z, addr), ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second}
+	url := "http://" + addr + "/"
+	handler := uiHandler(z, addr)
+	var ack <-chan struct{}
+	if bootstrap != nil {
+		handler = bootstrap.handler("http://"+addr, handler)
+		url += "#zashboard-bootstrap=" + bootstrap.nonce
+		ack = bootstrap.ack
+	}
+	server := &http.Server{Handler: handler, ReadHeaderTimeout: 5 * time.Second, IdleTimeout: 20 * time.Second}
 	stopped := make(chan error, 1)
 	go func() { stopped <- server.Serve(listener) }()
 	defer server.Close()
 	// A long-running command emits readiness before the final summary, without logging headers.
 	if a.asJSON {
-		ready := verified(op, "", map[string]any{"kind": "ready", "url": "http://" + addr + "/"}, "")
+		ready := verified(op, a.profileID, map[string]any{"kind": "ready", "url": url}, "")
 		ready.SchemaVersion, ready.ObservedAt = 1, time.Now().UTC()
 		if json.NewEncoder(a.out).Encode(ready) != nil {
 			return failed(op, "", failure("ui_output", "Cannot write dashboard readiness result"))
 		}
 	} else {
-		fmt.Fprintln(a.out, "Dashboard: http://"+addr+"/")
+		fmt.Fprintln(a.out, "Dashboard: "+url)
 	}
-	select {
-	case err = <-stopped:
-		if !errors.Is(err, http.ErrServerClosed) {
-			return failed(op, "", failure("ui_serve", "Dashboard server ended unexpectedly"))
+	acknowledged := false
+serve:
+	for {
+		select {
+		case <-ack:
+			ack = nil
+			acknowledged = true
+			if a.asJSON {
+				event := verified(op, a.profileID, map[string]any{"kind": "bootstrap_ack"}, "")
+				event.SchemaVersion, event.ObservedAt = 1, time.Now().UTC()
+				if json.NewEncoder(a.out).Encode(event) != nil {
+					return failed(op, a.profileID, failure("ui_output", "Cannot write bootstrap acknowledgement"))
+				}
+			} else {
+				fmt.Fprintln(a.out, "Browser profile saved and acknowledged.")
+			}
+		case err = <-stopped:
+			if !errors.Is(err, http.ErrServerClosed) {
+				return failed(op, a.profileID, failure("ui_serve", "Dashboard server ended unexpectedly"))
+			}
+			break serve
+		case <-ctx.Done():
+			shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			_ = server.Shutdown(shutdown)
+			cancel()
+			break serve
 		}
-	case <-ctx.Done():
-		shutdown, cancel := context.WithTimeout(context.Background(), 2*time.Second)
-		defer cancel()
-		_ = server.Shutdown(shutdown)
 	}
-	return verified(op, "", map[string]any{"kind": "summary", "url": "http://" + addr + "/", "state": "stopped"}, "Dashboard server stopped")
+	return verified(op, a.profileID, map[string]any{"kind": "summary", "url": "http://" + addr + "/", "state": "stopped", "bootstrapAcknowledged": acknowledged}, "Dashboard server stopped")
 }
 
 func uiHandler(z fs.FS, host string) http.Handler {
@@ -125,7 +167,7 @@ func uiHandler(z fs.FS, host string) http.Handler {
 			return
 		}
 		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("Referrer-Policy", "no-referrer")
+		w.Header().Set("Referrer-Policy", "same-origin")
 		if r.URL.Path == "/" || strings.HasSuffix(r.URL.Path, ".html") || strings.HasSuffix(r.URL.Path, "sw.js") {
 			w.Header().Set("Cache-Control", "no-cache")
 		}
