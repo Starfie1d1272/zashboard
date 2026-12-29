@@ -182,6 +182,10 @@ const legacySnapshot = async () => {
   let raw: string | null = null
   try {
     raw = localStorage.getItem(LEGACY)
+  } catch {
+    return { bindings, raw, unavailable: true }
+  }
+  try {
     if (raw === null) return { bindings, raw }
     const entries = record(JSON.parse(raw))
     if (!entries) return { bindings, raw }
@@ -225,6 +229,7 @@ const persistBindings = async (
     get.onsuccess = () => {
       try {
         const previous: BindingState | undefined = get.result
+        if (!previous && legacy.unavailable) throw new RecorderError('storage')
         next = previous ?? { bindings: legacy.bindings, legacyDigest: legacy.digest }
         if (modify) next = { ...next, bindings: modify(next.bindings) }
         if (!previous || modify) store.put(next, STATE)
@@ -278,7 +283,11 @@ const updateBindings = async (
     onCommit?.()
     savedRecorders.value = committed
     recorderBindingsError.value = false
-    bindingUpdates?.postMessage(true)
+    try {
+      bindingUpdates?.postMessage(true)
+    } catch {
+      // Cross-tab notification is optional; the authorization already committed.
+    }
   } catch {
     database = undefined
     recorderBindingsError.value = true

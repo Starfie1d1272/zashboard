@@ -82,6 +82,12 @@ const scenario = async (mode) => {
         return open.call(this, name, ...args);
       };`,
     })
+    if (mode === 'legacy-blocked') await page.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `const read = Storage.prototype.getItem; Storage.prototype.getItem = function(k) {
+        if (k === ${JSON.stringify(key)}) throw new DOMException('synthetic failure', 'SecurityError');
+        return read.call(this, k);
+      };`,
+    })
     if (mode === 'legacy') {
       const legacy = JSON.stringify({ [uuid]: { version: 1, baseUrl, backendId: id, controllerUrl: mock.url, readToken: token, receiptToken, authority: uuid } })
       await page.call('Page.addScriptToEvaluateOnNewDocument', {
@@ -107,10 +113,10 @@ const scenario = async (mode) => {
     const grant = Buffer.from(JSON.stringify({ v: 1, baseUrl, backendId: id, code })).toString('base64url')
     await page.goto(app.url + '/#recorderPair=' + grant)
     await button(page, 'Connect recorder')
-    if (mode === 'blocked') {
+    if (mode === 'blocked' || mode === 'legacy-blocked') {
       await wait(() => text(page, 'Browser could not read or save Recorder authorization'), 'explicit persistence failure')
       assert.equal(pairs, 0, 'storage failure must not redeem a single-use grant')
-      console.log('PASS blocked IndexedDB: no pairing consumed')
+      console.log('PASS ' + mode + ': no pairing consumed')
       return
     }
     await wait(() => text(page, 'Recorder connected'), 'initial pair')
@@ -142,4 +148,5 @@ const scenario = async (mode) => {
 await scenario('normal')
 await scenario('quota')
 await scenario('blocked')
+await scenario('legacy-blocked')
 await scenario('legacy')
