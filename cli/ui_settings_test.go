@@ -115,3 +115,99 @@ func TestDashboardSettingsRejectsUnsafeAndUnconfirmed(t *testing.T) {
 		t.Fatalf("unconfirmed write accepted: %+v", r.Error)
 	}
 }
+
+func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *testing.T) {
+	ctx := context.Background()
+	stored := `{"config/language":"zh-CN","config/custom-css":"opaque-css","config/group-test-urls":"[{\"name\":\"private-group\",\"url\":\"https://private.example/test\"}]","config/import-settings-url":"./dashboard-local.json","config/future-number":3.25,"config/future-enabled":false,"config/speedtest-url":"https://private.example/check","config/auto-import-settings":"true"}`
+	expectedOpaque := []string{"opaque-css", "private-group", "private.example", "dashboard-local.json", "future-number"}
+	var initial map[string]json.RawMessage
+	if err := json.Unmarshal([]byte(stored), &initial); err != nil {
+		t.Fatal(err)
+	}
+	var writes int
+	changeOpaque := false
+	a := maintenanceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/storage/zashboard" {
+			t.Fatal("unexpected storage scope")
+		}
+		switch r.Method {
+		case "GET":
+			fmt.Fprint(w, stored)
+		case "PUT":
+			writes++
+			var got map[string]json.RawMessage
+			if err := json.NewDecoder(r.Body).Decode(&got); err != nil {
+				t.Fatal(err)
+			}
+			for key, val := range initial {
+				if key == "config/language" || key == "config/speedtest-url" {
+					continue
+				}
+				if !dashboardRawEqual(val, got[key]) {
+					t.Errorf("opaque field changed: %s", key)
+				}
+			}
+			if changeOpaque {
+				got["config/future-number"] = json.RawMessage("9.5")
+			}
+			raw, _ := json.Marshal(got)
+			stored = string(raw)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Fatal("unexpected method")
+		}
+	})
+	r := a.uiCommand(ctx, []string{"settings", "get"})
+	view := r.Data.(dashboardSettingsView)
+	if r.State != "verified" || view.Omitted != 7 || view.MergeBlocked != 0 || len(view.Settings) != 1 {
+		t.Fatalf("ordinary GUI settings incorrectly blocked")
+	}
+	assertPrivate := func(r result) {
+		t.Helper()
+		data, _ := json.Marshal(r.Data)
+		for _, marker := range expectedOpaque {
+			if strings.Contains(string(data), marker) || strings.Contains(r.human, marker) {
+				t.Fatal("opaque data was disclosed")
+			}
+		}
+	}
+	assertPrivate(r)
+	a.in = strings.NewReader(`{"config/language":"en-US","config/speedtest-url":"https://speed.example.org/generate_204"}`)
+	r = a.uiCommand(ctx, []string{"settings", "put"})
+	if r.State != "verified" || writes != 1 {
+		t.Fatalf("opaque merge failed: %+v", r.Error)
+	}
+	assertPrivate(r)
+	r = a.uiCommand(ctx, []string{"settings", "get"})
+	assertPrivate(r)
+	f := filepath.Join(t.TempDir(), "export.json")
+	r = a.uiCommand(ctx, []string{"settings", "export", f})
+	if r.State != "verified" {
+		t.Fatal("export failed")
+	}
+	data, err := os.ReadFile(f)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(string(data), "speed.example.org") {
+		t.Fatal("custom endpoint exported")
+	}
+	for _, marker := range expectedOpaque {
+		if strings.Contains(string(data), marker) {
+			t.Fatal("opaque data exported")
+		}
+	}
+	for _, value := range []string{"https://user:pass@example.org/check", "http://127.0.0.1/check", "https://foo.local/check", "https://example.org/check?token=private", "https://example.org/check#secret"} {
+		raw, _ := json.Marshal(map[string]string{"config/speedtest-url": value})
+		a.in = strings.NewReader(string(raw))
+		if r := a.uiCommand(ctx, []string{"settings", "put"}); r.State != "failed" || writes != 1 {
+			t.Fatal("unsafe test endpoint accepted")
+		}
+	}
+	changeOpaque = true
+	a.in = strings.NewReader(`{"config/auto-theme":true}`)
+	r = a.uiCommand(ctx, []string{"settings", "put"})
+	if r.State != "unknown" || r.Error.Code != "settings_write_unconfirmed" || writes != 2 {
+		t.Fatalf("opaque readback mismatch accepted: %+v", r.Error)
+	}
+}

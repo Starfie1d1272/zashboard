@@ -8,6 +8,8 @@ import (
 	"io"
 	"maps"
 	"net/http"
+	"net/netip"
+	"net/url"
 	"os"
 	"strconv"
 	"strings"
@@ -20,14 +22,15 @@ zashboard [--profile ID] ui settings import FILE
 zashboard [--profile ID] ui settings export NEW_FILE
 zashboard [--profile ID] ui settings delete
 
-Manage only the Controller's shared Zashboard panel settings, not its runtime configuration or browser local settings. put/import merge recognized portable preferences into the existing shared settings; refuse an unsafe or unknown setting rather than discard or resend it. get/export disclose only recognized portable preferences; export creates a new GUI-compatible JSON file. delete explicitly removes the entire shared Zashboard settings value (including any unsupported entries) and verifies absence. No remote URL fetch, automatic sync, browser storage access, or other KV key is provided.`
+Manage only the Controller's shared Zashboard panel settings, not its runtime configuration or browser local settings. put/import merge recognized preferences and preserve existing ordinary config values without disclosing them; invalid input and existing credential/runtime fields block writes. get/export disclose only recognized portable preferences; export creates a new GUI-compatible JSON file. delete explicitly removes the entire shared Zashboard settings value (including any unsupported entries) and verifies absence. No remote URL fetch, automatic sync, browser storage access, or other KV key is provided.`
 
 const dashboardSettingsLimit = 1 << 20
 
 // These are the portable, value-constrained settings of src/store/settings.ts,
 // src/store/connections.ts, src/store/logs.ts and src/constant/index.ts.
-// Deliberately omit URL-bearing, arbitrary text/CSS, custom identities, raw
-// regexes and runtime/cache/setup fields; config/ alone is not a safety boundary.
+// Portable reads deliberately omit custom URLs/CSS, private labels, raw regexes
+// and runtime/cache/setup fields. Opaque, ordinary GUI config scalars may be
+// preserved internally on the same Controller, never exported.
 var dashboardBoolKeys = strings.Fields(`
 auto-connection-check auto-disconnect-idle-udp auto-ip-check auto-sync-settings
 auto-theme auto-upgrade auto-upgrade-core automatic-disconnection check-upgrade-core
@@ -128,6 +131,10 @@ func dashboardValueOK(key, value string) bool {
 		return oneOf(value, strings.Fields(choices)...)
 	}
 	switch name {
+	case "speedtest-url":
+		return oneOf(value, "https://www.gstatic.com/generate_204", "https://ipv6.google.com/generate_204")
+	case "auto-import-settings":
+		return value == "false"
 	case "connection-table-columns":
 		return enumArray(value, dashboardColumns)
 	case "settings-menu-order":
@@ -165,17 +172,102 @@ func dashboardValueOK(key, value string) bool {
 	return false
 }
 
-type dashboardSettingsView struct {
-	Settings map[string]string `json:"settings"`
-	Present  bool              `json:"present"`
-	Omitted  int               `json:"omitted"`
+// An explicit test endpoint is a GUI preference, not a Controller address.
+// Never fetch it here, nor export custom URLs that may contain private context.
+func dashboardTestURLOK(value string) bool {
+	u, err := url.Parse(value)
+	if err != nil || !oneOf(u.Scheme, "http", "https") || u.Opaque != "" ||
+		u.Host == "" || u.User != nil || u.RawQuery != "" || u.ForceQuery ||
+		u.Fragment != "" || strings.Contains(value, "#") {
+		return false
+	}
+	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
+	if ip, err := netip.ParseAddr(host); err == nil {
+		ip = ip.Unmap()
+		return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
+	}
+	if !strings.Contains(host, ".") || strings.ContainsAny(host, " %\\") {
+		return false
+	}
+	for _, suffix := range []string{".local", ".localhost", ".internal", ".lan", ".home", ".test", ".invalid"} {
+		if strings.HasSuffix(host, suffix) {
+			return false
+		}
+	}
+	return true
 }
 
-// Parse the exact JSON shape, including duplicate-key rejection. The GUI
-// serializes even structured preferences as strings in localStorage; primitive
-// booleans and numbers are normalized to the same representation as String().
-func parseDashboardSettings(raw []byte, token string) (dashboardSettingsView, error) {
-	view := dashboardSettingsView{Settings: map[string]string{}}
+// A normal GUI setting may be opaque to this executable, but a credential,
+// setup identity or non-config scope must never be replayed. Use conservative
+// name detection and the actual current Controller credential if configured.
+func dashboardCredentialKey(key string) bool {
+	normalized := strings.ToLower(strings.NewReplacer("-", "", "_", "", "/", "", ".", "").Replace(key))
+	for _, marker := range []string{"secret", "password", "credential", "token", "bearer", "authorization", "apikey", "privatekey", "backendurl", "controllerurl"} {
+		if strings.Contains(normalized, marker) {
+			return true
+		}
+	}
+	return false
+}
+
+func dashboardPreservable(key, value, token string) bool {
+	if !strings.HasPrefix(key, "config/") || key == "config/" || dashboardCredentialKey(key) ||
+		(token != "" && (strings.Contains(value, token) || strings.Contains(key, token))) {
+		return false
+	}
+	// Explicit URL credentials are not ordinary opaque display preferences.
+	if u, err := url.Parse(value); err == nil && oneOf(u.Scheme, "http", "https") && u.Host != "" {
+		if u.User != nil {
+			return false
+		}
+		for queryKey := range u.Query() {
+			if dashboardCredentialKey(queryKey) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+type dashboardSettingsView struct {
+	Settings     map[string]string `json:"settings"`
+	Present      bool              `json:"present"`
+	Omitted      int               `json:"omitted"`
+	MergeBlocked int               `json:"mergeBlocked,omitempty"`
+}
+
+type dashboardSettingsSnapshot struct {
+	dashboardSettingsView
+	raw map[string]json.RawMessage
+}
+
+func dashboardScalar(raw json.RawMessage) (string, bool) {
+	d := json.NewDecoder(bytes.NewReader(raw))
+	d.UseNumber()
+	var val any
+	if d.Decode(&val) != nil {
+		return "", false
+	}
+	switch v := val.(type) {
+	case string:
+		return v, true
+	case bool:
+		return strconv.FormatBool(v), true
+	case json.Number:
+		return v.String(), true
+	default:
+		return "", false
+	}
+}
+
+// Parse the exact GUI config shape including duplicate-key rejection. Keep raw
+// scalar values, including original JSON types, solely for preserving the same
+// Controller's existing object. A view never carries these values.
+func parseDashboardSettings(raw []byte, token string, explicitInput bool) (dashboardSettingsSnapshot, error) {
+	view := dashboardSettingsSnapshot{
+		dashboardSettingsView: dashboardSettingsView{Settings: map[string]string{}},
+		raw:                   map[string]json.RawMessage{},
+	}
 	if len(raw) > dashboardSettingsLimit || !utf8.Valid(raw) {
 		return view, fmt.Errorf("settings size or encoding is invalid")
 	}
@@ -183,37 +275,30 @@ func parseDashboardSettings(raw []byte, token string) (dashboardSettingsView, er
 		return view, nil
 	}
 	d := json.NewDecoder(bytes.NewReader(raw))
-	d.UseNumber()
 	open, err := d.Token()
 	if err != nil || open != json.Delim('{') {
 		return view, fmt.Errorf("settings must be a JSON object")
 	}
 	view.Present = true
-	seen := map[string]bool{}
 	for d.More() {
 		k, err := d.Token()
 		key, ok := k.(string)
-		if err != nil || !ok || seen[key] {
+		if err != nil || !ok || view.raw[key] != nil {
 			return view, fmt.Errorf("invalid or repeated settings key")
 		}
-		seen[key] = true
-		var val any
+		var val json.RawMessage
 		if err := d.Decode(&val); err != nil {
 			return view, fmt.Errorf("invalid settings value")
 		}
-		var value string
-		switch v := val.(type) {
-		case string:
-			value = v
-		case bool:
-			value = strconv.FormatBool(v)
-		case json.Number:
-			value = v.String()
-		default:
+		view.raw[key] = val
+		value, scalar := dashboardScalar(val)
+		if !scalar || !dashboardPreservable(key, value, token) {
 			view.Omitted++
+			view.MergeBlocked++
 			continue
 		}
-		if !dashboardValueOK(key, value) || (token != "" && (strings.Contains(value, token) || strings.Contains(key, token))) {
+		if !dashboardValueOK(key, value) &&
+			!(explicitInput && key == "config/speedtest-url" && dashboardTestURLOK(value)) {
 			view.Omitted++
 			continue
 		}
@@ -228,16 +313,49 @@ func parseDashboardSettings(raw []byte, token string) (dashboardSettingsView, er
 	return view, nil
 }
 
-func readDashboardSettings(c *controllerClient, ctx context.Context) (dashboardSettingsView, *commandError) {
+func readDashboardSettings(c *controllerClient, ctx context.Context) (dashboardSettingsSnapshot, *commandError) {
 	var raw json.RawMessage
 	if e := c.request(ctx, http.MethodGet, []string{"storage", "zashboard"}, nil, nil, &raw); e != nil {
-		return dashboardSettingsView{}, e
+		return dashboardSettingsSnapshot{}, e
 	}
-	view, err := parseDashboardSettings(raw, c.token)
+	view, err := parseDashboardSettings(raw, c.token, false)
 	if err != nil {
 		return view, unknown("invalid_settings_response", "Controller shared settings are not a valid bounded UTF-8 JSON object or null")
 	}
 	return view, nil
+}
+
+// Controller JSON encoding may change insignificant string escapes; compare
+// canonical JSON scalar values including their original type, not only the view.
+func dashboardRawEqual(a, b json.RawMessage) bool {
+	var x, y any
+	d := json.NewDecoder(bytes.NewReader(a))
+	d.UseNumber()
+	if d.Decode(&x) != nil {
+		return false
+	}
+	d = json.NewDecoder(bytes.NewReader(b))
+	d.UseNumber()
+	if d.Decode(&y) != nil {
+		return false
+	}
+	// Only scalar values are preservable. Canonical JSON equality distinguishes
+	// numbers/booleans from strings without normalizing opaque stored values.
+	ax, err := json.Marshal(x)
+	by, err2 := json.Marshal(y)
+	return err == nil && err2 == nil && bytes.Equal(ax, by)
+}
+
+func dashboardObjectEqual(a, b map[string]json.RawMessage) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for key, val := range a {
+		if !dashboardRawEqual(val, b[key]) {
+			return false
+		}
+	}
+	return true
 }
 
 func dashboardInput(reader io.Reader) ([]byte, *commandError) {
@@ -261,7 +379,7 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 	if (!fileOp && len(args) != 1) || (fileOp && (len(args) != 2 || args[1] == "" || strings.HasPrefix(args[1], "--"))) {
 		return invalid(op, uiSettingsHelp)
 	}
-	var input dashboardSettingsView
+	var input dashboardSettingsSnapshot
 	if oneOf(sub, "put", "import") {
 		reader := a.in
 		if sub == "import" && args[1] != "-" {
@@ -281,7 +399,7 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 			return failed(op, "", e)
 		}
 		var err error
-		input, err = parseDashboardSettings(raw, "")
+		input, err = parseDashboardSettings(raw, "", true)
 		if err != nil || !input.Present || len(input.Settings) == 0 || input.Omitted != 0 {
 			return failed(op, "", failure("invalid_settings_input", "Provide a nonempty object containing only recognized, constrained portable dashboard preferences; no unknown or unsafe fields are written"))
 		}
@@ -299,7 +417,7 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 	switch sub {
 	case "get":
 		data, _ := json.MarshalIndent(before.Settings, "", "  ")
-		return verified(op, p.ID, before, fmt.Sprintf("Shared dashboard settings: %d portable preferences, %d omitted\n%s", len(before.Settings), before.Omitted, data))
+		return verified(op, p.ID, before.dashboardSettingsView, fmt.Sprintf("Shared dashboard settings: %d portable preferences, %d omitted\n%s", len(before.Settings), before.Omitted, data))
 	case "export":
 		raw, err := json.MarshalIndent(before.Settings, "", "  ")
 		if err != nil || len(raw)+1 > dashboardSettingsLimit {
@@ -328,28 +446,31 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 		}
 		return verified(op, p.ID, map[string]any{"present": false, "changed": true}, "Shared dashboard settings deleted and verified absent")
 	default:
-		if before.Omitted != 0 {
-			return failed(op, p.ID, failure("settings_merge_blocked", "Existing shared settings contain unsupported or unsafe values; merge would require resending or dropping them, so nothing was written"))
+		if before.MergeBlocked != 0 {
+			return failed(op, p.ID, failure("settings_merge_blocked", "Existing shared settings include credentials, out-of-scope keys, or non-scalar values that cannot be safely preserved; nothing was written"))
 		}
-		merged := maps.Clone(before.Settings)
+		merged := maps.Clone(before.raw)
 		for key, value := range input.Settings {
-			if c.token != "" && (strings.Contains(value, c.token) || strings.Contains(key, c.token)) {
+			if !dashboardPreservable(key, value, c.token) {
 				return failed(op, p.ID, failure("invalid_settings_input", "A supplied setting is unsafe; nothing was written"))
 			}
-			merged[key] = value
+			if prev, ok := dashboardScalar(merged[key]); !ok || prev != value {
+				// Only explicitly supplied preferences are normalized for localStorage.
+				merged[key], _ = json.Marshal(value)
+			}
 		}
 		raw, err := json.Marshal(merged)
 		if err != nil || len(raw) > dashboardSettingsLimit {
 			return failed(op, p.ID, failure("settings_size", "Merged settings exceed the 1 MiB Controller limit; nothing was written"))
 		}
-		if before.Present && maps.Equal(before.Settings, merged) {
+		if before.Present && dashboardObjectEqual(before.raw, merged) {
 			return verified(op, p.ID, map[string]any{"present": true, "changed": false, "count": len(merged)}, "Shared dashboard preferences already match")
 		}
 		if e := c.request(ctx, http.MethodPut, []string{"storage", "zashboard"}, nil, merged, nil); e != nil {
 			return failed(op, p.ID, e)
 		}
 		after, e := readDashboardSettings(c, ctx)
-		if e != nil || !after.Present || after.Omitted != 0 || !maps.Equal(after.Settings, merged) {
+		if e != nil || !after.Present || after.MergeBlocked != 0 || !dashboardObjectEqual(after.raw, merged) {
 			return failed(op, p.ID, unknown("settings_write_unconfirmed", "Shared settings write did not match the complete readback; inspect state before retrying"))
 		}
 		return verified(op, p.ID, map[string]any{"present": true, "changed": true, "count": len(merged)}, "Shared dashboard preferences applied and verified")
