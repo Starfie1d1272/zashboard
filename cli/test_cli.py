@@ -49,7 +49,7 @@ def controller(version, *, secret=None, redirect=None):
             thread.join()
 
 
-with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), controller('vB') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
+with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
     env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(Path(tmp) / 'state'), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
 
     def invoke(*args, expect=0, override=None, structured=True, stdin=None):
@@ -74,7 +74,8 @@ with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), 
     assert first == []
     assert invoke('status', '--profile', 'a', override={'ZS_TEST_TOKEN': 'different'}, expect=1)['error']['code'] == 'unauthorized'
     assert invoke('status', '--profile', 'a')['data'] == {'family': 'mihomo', 'reachable': True, 'version': 'vA'}
-    assert invoke('status', '--profile', 'b')['data']['version'] == 'vB'
+    assert invoke('status', '--profile', 'b')['data'] == {
+        'family': 'mihomo-smart', 'reachable': True, 'version': 'alpha-smart-abcdef0'}
     assert first[-1] == ('/controller/version', f'Bearer {TOKEN}')
     assert second == [('/version', None)]
     invoke('profile', 'edit', 'a', '--url', b, expect=2)

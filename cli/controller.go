@@ -133,7 +133,9 @@ type controllerVersion struct {
 }
 
 func (v controllerVersion) family() string {
-	if v.Smart {
+	// The official Smart fork also identifies itself in the /version string
+	// without setting a separate JSON smart flag. This does not prove feature availability.
+	if v.Smart || strings.HasPrefix(strings.ToLower(v.Version), "alpha-smart-") {
 		return "mihomo-smart"
 	}
 	if v.Meta {
