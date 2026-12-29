@@ -198,7 +198,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   rules / connections                   Inspect and control runtime policy
   traffic / memory / logs               Watch bounded runtime streams
   config / dns / cache                  Read and manage runtime configuration
-  network ip|latency                    Explicit CLI-host network diagnostics
+  network ip|latency|request|download   Host diagnostics and isolated node HTTP requests
   geo / core / ui / smart               Controller maintenance and Smart controls
   history / history service             Runtime Recorder history and service
   feedback add|list|export|clear         Manage explicitly written local feedback

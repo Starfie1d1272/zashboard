@@ -9,4 +9,6 @@ require (
 	golang.org/x/sys v0.49.0
 )
 
+require go.yaml.in/yaml/v3 v3.0.4
+
 replace github.com/Starfie1d1272/zashboard/recorder => ../recorder

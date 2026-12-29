@@ -16,7 +16,7 @@ import (
 	"unicode"
 )
 
-const networkHelp = `zashboard network ip [ipip.net|ip.sb|ipwho.is|ipapi.is ...]
+const networkHelp = nodeRequestHelp + "\n\n" + `zashboard network ip [ipip.net|ip.sb|ipwho.is|ipapi.is ...]
 zashboard network latency [baidu|cloudflare|github|youtube ...]
 
 IP defaults to the dashboard's two services (ipip.net and ip.sb); select at most two distinct services.
@@ -387,6 +387,9 @@ func runNetworkDiagnostics(ctx context.Context, c *http.Client, action string, n
 	return result{Operation: op, State: state, Data: data, Error: &commandError{Code: "network_diagnostic_incomplete", Message: message, state: state, exit: exit}}
 }
 func (a *application) networkCommand(ctx context.Context, args []string) result {
+	if len(args) > 0 && oneOf(args[0], "request", "download") {
+		return a.nodeRequest(ctx, args[1:], args[0] == "download")
+	}
 	if len(args) == 0 || !oneOf(args[0], "ip", "latency") || a.profileID != "" {
 		return invalid("network", networkHelp)
 	}
