@@ -11,6 +11,8 @@ from urllib.parse import urlsplit
 from urllib.error import HTTPError
 
 binary, dist = map(Path, sys.argv[1:])
+version = subprocess.run([str(binary.resolve()), "--json", "version"], capture_output=True, text=True, encoding="utf-8", check=True)
+assert json.loads(version.stdout)["data"]["edition"] == "full"
 with TemporaryDirectory() as tmp:
     target = Path(tmp) / "exported"
     exported = subprocess.run([str(binary.resolve()), "--json", "ui", "export", str(target)], capture_output=True, text=True, check=True)

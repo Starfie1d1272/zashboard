@@ -5,9 +5,11 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"net/url"
 	"slices"
 	"strings"
 	"time"
+	"unicode"
 )
 
 const groupsHelp = `zashboard groups list
@@ -28,10 +30,11 @@ type proxySample struct {
 }
 
 type proxyHealth struct {
+	Alive   *bool         `json:"alive,omitempty"`
 	History []proxySample `json:"history"`
 }
 
-type proxyResource struct {
+type proxyBase struct {
 	Name     string        `json:"name"`
 	Type     string        `json:"type"`
 	All      *[]string     `json:"all,omitempty"`
@@ -40,6 +43,104 @@ type proxyResource struct {
 	Alive    *bool         `json:"alive,omitempty"`
 	History  []proxySample `json:"history,omitempty"`
 	Provider string        `json:"provider-name,omitempty"`
+}
+
+type proxyResource struct {
+	proxyBase
+	MetadataIncomplete bool                    `json:"metadataIncomplete,omitempty"`
+	Extra              *map[string]proxyHealth `json:"extra,omitempty"`
+	UDP                *bool                   `json:"udp,omitempty"`
+	UOT                *bool                   `json:"uot,omitempty"`
+	XUDP               *bool                   `json:"xudp,omitempty"`
+	TFO                *bool                   `json:"tfo,omitempty"`
+	MPTCP              *bool                   `json:"mptcp,omitempty"`
+	SMUX               *bool                   `json:"smux,omitempty"`
+	Interface          *string                 `json:"interface,omitempty"`
+	RoutingMark        *int64                  `json:"routing-mark,omitempty"`
+	DialerProxy        *string                 `json:"dialer-proxy,omitempty"`
+	TestURL            *string                 `json:"testUrl,omitempty"`
+	ExpectedStatus     *string                 `json:"expectedStatus,omitempty"`
+	Icon               *string                 `json:"icon,omitempty"`
+	Hidden             *bool                   `json:"hidden,omitempty"`
+	Selectable         *bool                   `json:"selectable,omitempty"`
+	EmptyFallback      *string                 `json:"emptyFallback,omitempty"`
+	PolicyPriority     *string                 `json:"policy-priority,omitempty"`
+	UseLightGBM        *bool                   `json:"useLightGBM,omitempty"`
+	CollectData        *bool                   `json:"collectData,omitempty"`
+	SampleRate         *float64                `json:"sampleRate,omitempty"`
+	PreferASN          *bool                   `json:"preferASN,omitempty"`
+	Tolerance          *int64                  `json:"tolerance,omitempty"`
+}
+
+// The original core projection stays strict; an unknown fork's malformed new
+// metadata must not turn a formerly readable group or node into a failed list.
+// Official typed responses use the single-pass fast path.
+func (node *proxyResource) UnmarshalJSON(data []byte) error {
+	type wireProxy proxyResource
+	var decoded wireProxy
+	if err := json.Unmarshal(data, &decoded); err == nil {
+		*node = proxyResource(decoded)
+		node.MetadataIncomplete = false
+		return nil
+	}
+	var base proxyBase
+	if err := json.Unmarshal(data, &base); err != nil {
+		return err
+	}
+	*node = proxyResource{proxyBase: base, MetadataIncomplete: true}
+	return nil
+}
+
+// Only expose ordinary HTTP(S) references. URL userinfo, query strings, and
+// fragments can contain credentials. Do not expose non-HTTP schemes or data URLs.
+func ordinaryHTTPURL(s string) bool {
+	u, err := url.Parse(s)
+	return err == nil && len(s) <= 2048 && strings.IndexFunc(s, unicode.IsControl) == -1 &&
+		oneOf(u.Scheme, "http", "https") && u.Hostname() != "" && u.User == nil &&
+		u.RawQuery == "" && !u.ForceQuery && !strings.Contains(s, "#")
+}
+
+func publicProxyURL(s *string) *string {
+	if s == nil || *s == "" || ordinaryHTTPURL(*s) {
+		return s
+	}
+	redacted := "[redacted]"
+	return &redacted
+}
+
+// Keep raw target keys for checking actual configured health samples internally.
+// Public serialization preserves all targets, including multiple redacted URLs,
+// without merging histories that happen to share a sanitized URL.
+func (node proxyResource) MarshalJSON() ([]byte, error) {
+	type wireProxy proxyResource
+	if node.Extra != nil {
+		keys := make([]string, 0, len(*node.Extra))
+		for key := range *node.Extra {
+			keys = append(keys, key)
+		}
+		slices.Sort(keys)
+		public := make(map[string]proxyHealth, len(keys))
+		redacted := 0
+		for _, key := range keys {
+			name := key
+			if !ordinaryHTTPURL(key) {
+				redacted++
+				name = fmt.Sprintf("[redacted-target-%d]", redacted)
+			}
+			public[name] = (*node.Extra)[key]
+		}
+		node.Extra = &public
+	}
+	node.TestURL = publicProxyURL(node.TestURL)
+	node.Icon = publicProxyURL(node.Icon)
+	return json.Marshal(wireProxy(node))
+}
+
+func (node proxyResource) targetHistory(target string) []proxySample {
+	if node.Extra == nil {
+		return nil
+	}
+	return (*node.Extra)[target].History
 }
 
 func (node proxyResource) group() bool {

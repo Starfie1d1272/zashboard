@@ -3,10 +3,12 @@ package main
 import (
 	"archive/zip"
 	"bytes"
+	"context"
 	"io/fs"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 )
 
@@ -53,5 +55,23 @@ func TestUIServeAndExport(t *testing.T) {
 	}
 	if _, e = fs.Stat(z, "index.html"); e != nil {
 		t.Fatal(e)
+	}
+}
+
+func TestLocalEditionDiscovery(t *testing.T) {
+	want := "headless"
+	if len(fullUIArchive) > 0 {
+		want = "full"
+	}
+	a := &application{}
+	version := a.dispatch(context.Background(), []string{"version"})
+	if version.Data.(buildInfo).Edition != want || !strings.Contains(version.human, want) {
+		t.Fatal("version does not identify local executable edition")
+	}
+	for _, args := range [][]string{{"--help"}, {"ui", "--help"}, {"help", "ui"}} {
+		r := a.dispatch(context.Background(), args)
+		if !strings.Contains(r.human, "Local edition: "+want) || !strings.Contains(r.human, "serve/export") {
+			t.Fatalf("edition cannot be found through help: %v", args)
+		}
 	}
 }

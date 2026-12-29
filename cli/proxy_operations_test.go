@@ -4,8 +4,10 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"math"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -302,5 +304,157 @@ func TestSmartWeightsNormalizesOnlyEmptyGroupRankings(t *testing.T) {
 	mu.Unlock()
 	if r := a.smartWeights(context.Background(), nil); r.State != "unsupported" {
 		t.Fatalf("an official-only policy group named weights is not Smart: %+v", r)
+	}
+}
+
+func TestSubscriptionMetadataDoesNotInventQuotaOrExpiry(t *testing.T) {
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	ptr := func(v int64) *int64 { return &v }
+	for _, tc := range []struct {
+		name          string
+		info          *subscriptionInfo
+		quota, expiry string
+		used, left    *int64
+	}{
+		{"absent", nil, "", "", nil, nil},
+		{"empty", &subscriptionInfo{}, "unknown", "unknown", nil, nil},
+		{"zero", &subscriptionInfo{ptr(0), ptr(0), ptr(0), ptr(0)}, "unknown", "not-reported-or-no-expiry", ptr(0), nil},
+		{"negative", &subscriptionInfo{ptr(-1), ptr(1), ptr(100), ptr(-1)}, "unknown", "unknown", nil, nil},
+		{"partial", &subscriptionInfo{Upload: ptr(10), Total: ptr(100), Expire: ptr(now.Unix() + 1)}, "unknown", "active", nil, nil},
+		{"available", &subscriptionInfo{ptr(20), ptr(30), ptr(100), ptr(now.Unix() + 1)}, "available", "active", ptr(50), ptr(50)},
+		{"exhausted", &subscriptionInfo{ptr(70), ptr(80), ptr(100), ptr(now.Unix())}, "exhausted", "expired", ptr(150), ptr(0)},
+		{"overflow", &subscriptionInfo{ptr(math.MaxInt64), ptr(1), ptr(math.MaxInt64), ptr(math.MaxInt64)}, "unknown", "unknown", nil, nil},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v := tc.info.view(now)
+			if tc.info == nil {
+				if v != nil {
+					t.Fatal("missing subscription must remain absent")
+				}
+				return
+			}
+			if v.QuotaState != tc.quota || v.ExpiryState != tc.expiry || !sameOptionalInteger(v.UsedBytes, tc.used) || !sameOptionalInteger(v.RemainingBytes, tc.left) {
+				t.Fatalf("unexpected subscription metadata: %+v", v)
+			}
+			if (v.ExpiresAt != nil) != oneOf(tc.expiry, "active", "expired") {
+				t.Fatal("expiry timestamp must only be present for valid positive dates")
+			}
+		})
+	}
+}
+
+func sameOptionalInteger(a, b *int64) bool {
+	return (a == nil && b == nil) || (a != nil && b != nil && *a == *b)
+}
+
+func TestTypedProxyProviderMetadataAndSafeMultiTargetHistory(t *testing.T) {
+	const safe = "https://example.invalid/204"
+	const private1 = "https://private-user:private-pass@example.invalid/204?private-key=one"
+	const private2 = "https://example.invalid/204?private-key=two"
+	node := map[string]any{
+		"name": "node", "type": "Direct", "udp": false, "xudp": true, "uot": false, "tfo": true,
+		"mptcp": false, "smux": false, "routing-mark": 0, "interface": "", "dialer-proxy": "",
+		"testUrl": private1, "icon": "", "selectable": false, "unrecognizedSecret": "never-return-raw",
+		"extra": map[string]any{
+			safe:     map[string]any{"alive": false, "history": []any{}},
+			private1: map[string]any{"alive": true, "history": []any{map[string]any{"time": "2026-12-29T00:00:00Z", "delay": 15}}},
+			private2: map[string]any{"alive": false, "history": []any{}},
+		},
+	}
+	group := map[string]any{"name": "group", "type": "Smart", "all": []string{"node"}, "now": "node", "testUrl": safe,
+		"hidden": false, "expectedStatus": "204", "emptyFallback": "DIRECT", "policy-priority": "node:1.00", "useLightGBM": false,
+		"collectData": true, "sampleRate": 0.25, "preferASN": false, "tolerance": 0, "extra": map[string]any{}}
+	provider := map[string]any{"name": "p", "type": "Proxy", "vehicleType": "HTTP", "proxies": []any{node},
+		"testUrl": private2, "expectedStatus": "204", "subscriptionInfo": map[string]any{"Upload": 0, "Download": 40, "Total": 100, "Expire": -1}}
+	plain := map[string]any{"name": "plain", "type": "Proxy", "vehicleType": "File", "proxies": []any{}}
+	forkNode := map[string]any{"name": "z-fork", "type": "Direct", "udp": "unexpected", "history": []any{}}
+	forkProvider := map[string]any{"name": "z-fork", "type": "Proxy", "vehicleType": "HTTP", "proxies": []any{forkNode},
+		"testUrl": safe, "subscriptionInfo": map[string]any{"Upload": "unexpected"}}
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet {
+			t.Errorf("unexpected write: %s", r.Method)
+			w.WriteHeader(500)
+			return
+		}
+		switch r.URL.Path {
+		case "/proxies":
+			fixtureReply(w, map[string]any{"proxies": map[string]any{"node": node, "group": group, "z-fork": forkNode}})
+		case "/proxies/node", "/providers/proxies/p/node":
+			fixtureReply(w, node)
+		case "/group":
+			fixtureReply(w, map[string]any{"proxies": []any{group}})
+		case "/group/group":
+			fixtureReply(w, group)
+		case "/providers/proxies":
+			fixtureReply(w, map[string]any{"providers": map[string]any{"p": provider, "plain": plain, "z-fork": forkProvider}})
+		case "/providers/proxies/p":
+			fixtureReply(w, provider)
+		default:
+			t.Errorf("unplanned route: %s", r.URL.Path)
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	toJSON := func(r result) map[string]any {
+		t.Helper()
+		if r.State != "verified" {
+			t.Fatalf("unexpected result state: %+v", r.Error)
+		}
+		b, e := json.Marshal(r.Data)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, secret := range []string{"private-user", "private-pass", "private-key", "never-return-raw"} {
+			if strings.Contains(string(b), secret) {
+				t.Fatal("private or unknown field escaped projection")
+			}
+		}
+		var d map[string]any
+		if e = json.Unmarshal(b, &d); e != nil {
+			t.Fatal(e)
+		}
+		return d
+	}
+	checkNode := func(d map[string]any) {
+		t.Helper()
+		if d["udp"] != false || d["xudp"] != true || d["tfo"] != true || d["mptcp"] != false || d["routing-mark"] != float64(0) || d["dialer-proxy"] != "" || d["testUrl"] != "[redacted]" || d["selectable"] != false {
+			t.Fatal("node metadata lost explicit false/zero or safe URL projection")
+		}
+		extra := d["extra"].(map[string]any)
+		if len(extra) != 3 || extra[safe].(map[string]any)["alive"] != false || extra["[redacted-target-1]"] == nil || extra["[redacted-target-2]"] == nil {
+			t.Fatal("multi-target histories were dropped, merged or leaked")
+		}
+		if _, ok := d["hidden"]; ok {
+			t.Fatal("absent option was invented")
+		}
+	}
+	checkNode(toJSON(a.nodesCommand(ctx, []string{"show", "node"})))
+	listNodes := toJSON(a.nodesCommand(ctx, []string{"list"}))["nodes"].([]any)
+	checkNode(listNodes[0].(map[string]any))
+	fallback := listNodes[1].(map[string]any)
+	if fallback["metadataIncomplete"] != true || fallback["name"] != "z-fork" || fallback["udp"] != nil {
+		t.Fatal("malformed optional metadata must not prevent reading core inventory or invent values")
+	}
+	checkNode(toJSON(a.providersCommand(ctx, []string{"proxies", "show", "p", "node"}))["node"].(map[string]any))
+	pv := toJSON(a.providersCommand(ctx, []string{"proxies", "show", "p"}))
+	checkNode(pv["nodes"].([]any)[0].(map[string]any))
+	for _, p := range []map[string]any{pv, toJSON(a.providersCommand(ctx, []string{"proxies", "list"}))["providers"].([]any)[0].(map[string]any)} {
+		sub := p["subscriptionInfo"].(map[string]any)
+		if p["testUrl"] != "[redacted]" || p["expectedStatus"] != "204" || sub["Upload"] != float64(0) || sub["usedBytes"] != float64(40) || sub["remainingBytes"] != float64(60) || sub["Expire"] != float64(-1) || sub["expiryState"] != "unknown" {
+			t.Fatal("provider list/detail metadata mismatched")
+		}
+	}
+	for _, g := range []map[string]any{toJSON(a.groupsCommand(ctx, []string{"show", "group"})), toJSON(a.groupsCommand(ctx, []string{"list"}))["groups"].([]any)[0].(map[string]any)} {
+		if g["hidden"] != false || g["sampleRate"] != 0.25 || g["tolerance"] != float64(0) || g["useLightGBM"] != false || g["testUrl"] != safe || len(g["extra"].(map[string]any)) != 0 {
+			t.Fatal("group metadata lost Smart properties or empty extra inventory")
+		}
+	}
+	pList := toJSON(a.providersCommand(ctx, []string{"proxies", "list"}))["providers"].([]any)
+	if _, present := pList[1].(map[string]any)["subscriptionInfo"]; present {
+		t.Fatal("file provider invented subscription information")
+	}
+	f := pList[2].(map[string]any)
+	if f["metadataIncomplete"] != true || f["testUrl"] != safe || f["memberCount"] != float64(1) || f["subscriptionInfo"] != nil {
+		t.Fatal("malformed optional subscription must not prevent core provider inventory")
 	}
 }
