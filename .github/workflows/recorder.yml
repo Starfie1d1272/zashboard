@@ -3,6 +3,8 @@ on:
   pull_request:
     paths: ['recorder/**', 'scripts/release_notes.py', 'test/test_release_notes.py', '.github/workflows/recorder.yml']
   push:
+    branches: [main]
+    paths: ['recorder/**', 'scripts/release_notes.py', 'test/test_release_notes.py', '.github/workflows/recorder.yml']
     tags: ['recorder-v*']
 permissions:
   contents: read
