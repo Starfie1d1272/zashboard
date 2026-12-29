@@ -29,3 +29,20 @@ zashboard --profile local --json test provider-members provider-a --all --url ht
 - `test nodes` addresses named eligible leaves, not policy groups. `--all` enumerates direct and configured provider member identities, retaining two different provider owners of a same-named member. An ambiguous unscoped name requires an explicit scope. `test group-members` is a separately requested manual fallback, deduplicating shared leaf identities and returning the owning `groups` array. Nested groups and Reject/RejectDrop/Block leaves are excluded rather than implicitly probed. `test provider-members` is explicitly scoped to one provider and uses the supplied test URL. None of these commands auto-fallback after a failed group/provider endpoint or add extra URLs.
 - `test groups` uses the existing verified-build, `keep-fixed=true` group endpoint, retaining the per-group samples. The concurrency bound of three is for outer Controller requests, not the Controller's internal group testing. All batches accept at most 1000 resources, execute no more than three items concurrently, never retry automatically, and preserve requested item order or deterministic inventory order. Cancellation stops starting new work; an unstarted item reports unknown.
 - JSON includes `items` with the explicit identity, `started`, `state`, per-item `data`, `evidence`, and `error`; `counts` and `excluded` describe the scope. Exit 0 means all item operations verified/accepted (group member samples remain individually visible), 4 takes precedence if any item outcome is unknown, 3 means every item is unsupported, otherwise any incomplete success exits 1. Mixed outcomes use `state: partial`. For individual probes a positive sample is verified, zero or the documented node-failure response is a measurement failure, and unexplained gateway errors/missing samples remain unknown. A group timeout does not fabricate failed member samples. Inspect item state and read back uncertain mutations before attempting a new command.
+
+## Close old group connections (explicit opt-in)
+
+`groups select GROUP MEMBER --close-old-connections` captures current connection
+IDs whose chain contains the exact group before changing selection. It requires
+attributable connection snapshots and a known current member. Only after a
+successful selection readback **and a confirmed effective member change to the
+requested member** does it close those IDs individually. It never closes newer
+connections or unrelated chains. Ordinary select/unpin do not close connections;
+an already selected member is a no-op with the option, and pinning an automatic
+group without an effective member change does not close connections.
+
+The existing group result is retained with `selectionState` and a separate
+`connectionCleanup` receipt; incomplete closure after a verified selection
+returns partial/exit 4. Per-ID request outcomes and final absence are distinct:
+a 404 followed by absence does not establish that this command closed the ID.
+No automatic reattempt, global close, or real traffic route probe is performed.
