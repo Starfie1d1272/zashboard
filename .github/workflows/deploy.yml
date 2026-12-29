@@ -26,24 +26,42 @@ jobs:
         run: |
           python3 -m unittest discover -s test -p test_release_notes.py
           python3 scripts/release_notes.py check "v$(node -p "require('./package.json').version")"
+      - name: Verify versioned release source
+        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+        run: |
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          git merge-base --is-ancestor HEAD refs/remotes/origin/main
+          test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
       - run: pnpm install --frozen-lockfile
       - run: pnpm type-check
-      - name: Build dashboard archives
+      - name: Build and verify no-fonts dashboard
         run: |
+          pnpm build:no-fonts
+          timeout 60s pnpm test:verify --provider-only
+      - name: Package and verify all dashboard variants
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
+        run: |
+          cp LICENSE dist/
+          zip -qr dist-no-fonts.zip dist
           pnpm build
           cp LICENSE dist/
           zip -qr dist.zip dist
-          pnpm build:no-fonts
-          cp LICENSE dist/
-          zip -qr dist-no-fonts.zip dist
-          timeout 60s pnpm test:verify --provider-only
           pnpm build:cdn-fonts
           cp LICENSE dist/
           zip -qr dist-cdn-fonts.zip dist
+          for archive in dist.zip dist-no-fonts.zip dist-cdn-fonts.zip; do
+            unzip -tq "$archive"
+          done
+          sha256sum dist.zip dist-no-fonts.zip dist-cdn-fonts.zip > SHA256SUMS
+          git rev-parse HEAD > dashboard-source.sha
       - uses: actions/upload-artifact@v4
+        if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         with:
           name: dashboard
-          path: dist*.zip
+          path: |
+            dist*.zip
+            SHA256SUMS
+            dashboard-source.sha
           if-no-files-found: error
 
   release:
@@ -65,6 +83,9 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           test "$GITHUB_REF_NAME" = "v$(node -p "require('./package.json').version")"
+          test "$(git rev-parse HEAD)" = "$(git rev-parse "$GITHUB_SHA^{commit}")"
+          test "$(cat dashboard-source.sha)" = "$(git rev-parse HEAD)"
+          sha256sum --check SHA256SUMS
           python3 scripts/release_notes.py release "$GITHUB_REF_NAME" > release-notes.md
           gh release create "$GITHUB_REF_NAME" dist.zip dist-no-fonts.zip dist-cdn-fonts.zip --verify-tag --notes-file release-notes.md
       - name: Publish gh-pages-cdn-fonts branch
