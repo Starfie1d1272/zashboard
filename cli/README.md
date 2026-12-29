@@ -57,6 +57,16 @@ The Full build includes the same no-fonts Lite dashboard resources, compressed o
 
 The Full CLI does not change Controller settings merely by opening a dashboard. Lite release ZIP names and their external-ui update URLs stay unchanged.
 
+## Shared dashboard settings
+
+Both CLI editions support `ui settings get`, `put` (JSON on stdin), `import FILE`, `export NEW_FILE` and `delete` against the selected Controller's single `/storage/zashboard` value. Resolve the target explicitly or through the active profile, as with other Controller commands.
+
+- `get --json` returns a GUI-compatible map under `data.settings`, plus `present` and the number of omitted fields. `export` writes just that map into a new file without overwriting.
+- `put` and `import` merge recognized portable settings with the current value, and confirm the complete effective map by GET. Unsupported existing ordinary GUI config scalars are retained with their original JSON types and never shown or exported. Unknown or unsafe new input, non-config stored keys, credential fields, or non-scalar stored values block the merge without a write. Readback compares the full object, including opaque untouched values.
+- `delete` removes the entire shared settings value, including any excluded entries, and checks that the Controller returns null. It does not delete other storage keys, profiles, credentials, browser localStorage or runtime configuration.
+- The input format is the GUI's config-only JSON map (scalar values, including its string-encoded structured preferences), bounded to 1 MiB. The CLI restricts this further to known, value-constrained preferences; arbitrary URLs/CSS, private names/labels, setup and runtime state are excluded from export and new input. A structurally valid HTTP(S) speed-test endpoint (including local or LAN hosts) without URL credentials, query or fragment can be set and returned by get/export. The CLI never fetches it; review the path before storing or sharing a settings file because a credential embedded in an arbitrary URL path cannot reliably be detected. Other stored URL values remain opaque. For a URL-based settings file, download and review it separately, then explicitly import the file or pipe it to `put`. There is no automatic URL fetch or background sync.
+- The Controller has no conditional write/ETag on this route. Avoid concurrent dashboard uploads; readback reports uncertainty on mismatched states, not transactional isolation.
+
 ## Runtime history and Recorder service
 
 `zashboard history --help` exposes the same Recorder commands and journal. The legacy `zashboard-recorder` executable remains compatible. The unified command uses `--id` and `--config` for Recorder scope; the Controller profile store is independent. With `--json` it wraps the Recorder's native protocol result in the product envelope; `history query --all` emits JSONL samples and, for machine mode, a final summary. History protocol versions remain independent of the product version.
