@@ -14,10 +14,11 @@ import (
 
 const groupsHelp = `zashboard groups list
 zashboard groups show GROUP
-zashboard groups select GROUP MEMBER
+zashboard groups select GROUP MEMBER [--close-old-connections]
 zashboard groups unpin GROUP
 
-Select/unpin verify the Controller's group state, not the route of real traffic.`
+Select/unpin verify the Controller's group state, not the route of real traffic.
+Only explicit --close-old-connections snapshots existing group-chain connections before select and closes those IDs after a verified effective member change. No new or unrelated connection is closed. A cleanup failure is reported separately from the successful selection.`
 const nodesHelp = `zashboard nodes list
 zashboard nodes show NODE
 
@@ -229,6 +230,10 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 		return invalid("groups", groupsHelp)
 	}
 	op := "groups " + args[0]
+	closeOld := args[0] == "select" && len(args) == 4 && args[3] == "--close-old-connections"
+	if closeOld {
+		args = args[:3]
+	}
 	if (args[0] == "list" && len(args) != 1) || (oneOf(args[0], "show", "unpin") && len(args) != 2) ||
 		(args[0] == "select" && len(args) != 3) || !oneOf(args[0], "list", "show", "select", "unpin") {
 		return invalid("groups", groupsHelp)
@@ -264,29 +269,42 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 		}
 		return verified(op, p.ID, before, fmt.Sprintf("%q (%s): current %s", before.Name, before.Type, current))
 	}
+	if closeOld {
+		return selectGroupWithOldConnections(ctx, c, op, p.ID, args, before)
+	}
 	return mutateGroup(ctx, c, op, p.ID, args, before)
 }
 
-func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource) result {
+func validateGroupMutation(args []string, before proxyResource) *commandError {
 	selector := before.Type == "Selector"
 	if !selector && !oneOf(before.Type, "URLTest", "Fallback", "Smart") {
-		return failed(op, id, unsupported("This policy group does not support explicit member selection"))
+		return unsupported("This policy group does not support explicit member selection")
 	}
 	if !selector && before.Fixed == nil {
-		return failed(op, id, unsupported("Controller does not expose the fixed member needed to verify this operation"))
+		return unsupported("Controller does not expose the fixed member needed to verify this operation")
 	}
+	if args[0] == "select" {
+		if before.All == nil {
+			return unknown("members_unknown", "Controller did not report this group's members; selection was not sent")
+		}
+		if args[2] == "" || !slices.Contains(*before.All, args[2]) {
+			return failure("member_not_found", "The requested member is not in this policy group; run groups show GROUP")
+		}
+	} else if selector {
+		return unsupported("A manual Selector has no automatic selection to restore")
+	}
+	return nil
+}
+
+func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource) result {
+	if e := validateGroupMutation(args, before); e != nil {
+		return failed(op, id, e)
+	}
+	selector := before.Type == "Selector"
 	method := http.MethodDelete
 	var body any
 	if args[0] == "select" {
-		if before.All == nil {
-			return failed(op, id, unknown("members_unknown", "Controller did not report this group's members; selection was not sent"))
-		}
-		if args[2] == "" || !slices.Contains(*before.All, args[2]) {
-			return failed(op, id, failure("member_not_found", "The requested member is not in this policy group; run groups show GROUP"))
-		}
 		method, body = http.MethodPut, map[string]string{"name": args[2]}
-	} else if selector {
-		return failed(op, id, unsupported("A manual Selector has no automatic selection to restore"))
 	}
 	if e := c.request(ctx, method, []string{"proxies", before.Name}, nil, body, nil); e != nil {
 		return failed(op, id, runtimeMutationError(e, "Controller does not expose this policy group mutation"))
