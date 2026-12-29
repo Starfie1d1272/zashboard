@@ -8,6 +8,8 @@ import json
 import os
 import subprocess
 import sys
+import shutil
+from uuid import uuid4
 
 BINARY = str(Path(sys.argv[1]).resolve())
 TOKEN = "synthetic-value-not-for-output"
@@ -49,9 +51,24 @@ def controller(version, *, secret=None, redirect=None):
             thread.join()
 
 
-temp_parent = os.environ['LOCALAPPDATA'] if os.name == 'nt' else None
-with TemporaryDirectory(dir=temp_parent) as tmp, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
-    env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(Path(tmp).resolve() / 'state'), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
+@contextmanager
+def fixture_state():
+    if os.name == 'nt':
+        # Let the CLI create the private ACL atomically. Python's staging
+        # directory inherits the hosted runner's unrelated owner and ACL.
+        path = Path(os.environ['LOCALAPPDATA']) / f'zashboard-cli-fixture-{uuid4().hex}'
+        try:
+            yield path
+        finally:
+            if path.is_dir():
+                shutil.rmtree(path)
+    else:
+        with TemporaryDirectory() as tmp:
+            yield Path(tmp).resolve() / 'state'
+
+
+with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
+    env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(state_dir), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
 
     def invoke(*args, expect=0, override=None, structured=True, stdin=None):
         p = subprocess.run([BINARY, *(['--json'] if structured else []), *args],
@@ -118,6 +135,6 @@ with TemporaryDirectory(dir=temp_parent) as tmp, controller('vA', secret=TOKEN) 
     assert json.loads(out)['at'].endswith('T00:00:00Z')
     invoke('feedback', 'clear', '--yes')
     assert invoke('feedback', 'list')['data'] == []
-    assert TOKEN not in (Path(tmp) / 'state' / 'profiles.json').read_text()
+    assert TOKEN not in (state_dir / 'profiles.json').read_text()
 
 print('CLI end-to-end contracts passed')
