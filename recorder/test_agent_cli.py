@@ -98,6 +98,12 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         pending=subprocess.run(command("pair-status","--config",config,"--id","fixture","--request-id",receipt["data"]["requestId"]),capture_output=True,text=True,env=env)
         state=json.loads(pending.stdout)
         assert pending.returncode==4 and state["state"]=="unknown" and state["data"]["state"]=="issued"
+        cancelled = subprocess.run(command("pair-cancel", "--config", config, "--id", "fixture", "--request-id", receipt["data"]["requestId"]), capture_output=True, text=True, env=env, check=True)
+        cancellation = json.loads(cancelled.stdout)
+        assert cancellation["state"] == "verified" and cancellation["data"]["state"] == "cancelled"
+        assert cancellation["data"]["credentialsMayHaveBeenIssued"] is False
+        cancelled_status = subprocess.run(command("pair-status", "--config", config, "--id", "fixture", "--request-id", receipt["data"]["requestId"]), capture_output=True, text=True, env=env)
+        assert cancelled_status.returncode == 1 and json.loads(cancelled_status.stdout)["error"]["code"] == "pairing_cancelled"
     process = subprocess.Popen(command("serve", "--config", config), env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:

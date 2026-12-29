@@ -482,6 +482,57 @@ func TestManagedPairingGrant(t *testing.T) {
 		t.Fatalf("healthy proof retry: %d", got)
 	}
 	auth = ""
+	cancel := func(requestID, expected string, issued bool) {
+		t.Helper()
+		var out bytes.Buffer
+		e := cmd([]string{"pair-cancel", "--config", config, "--id", b.ID, "--request-id", requestID}, &out)
+		var data Data
+		if json.Unmarshal(out.Bytes(), &data) != nil || data["state"] != expected || data["requestId"] != requestID || (e == nil) != (expected == "cancelled") {
+			t.Fatalf("unexpected cancel state: %v", e)
+		}
+		if expected == "cancelled" && data["credentialsMayHaveBeenIssued"] != issued {
+			t.Fatal("incorrect credentials scope")
+		}
+	}
+	cancel(existingID, "bound", false)
+	status(existingID, "bound")
+	pending, e := issue(origin, origin+"/ui/", "", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	pendingID := pending["requestId"].(string)
+	before, e := os.ReadFile(config)
+	if e != nil {
+		t.Fatal(e)
+	}
+	cancel(token(), "unknown", false)
+	status(pendingID, "issued")
+	cancel(pendingID, "cancelled", false)
+	cancel(pendingID, "cancelled", false)
+	status(pendingID, "cancelled")
+	if got := exchange(origin, Data{"code": pending["code"], "managedController": b.URL, "requestId": pendingID}); got != 410 {
+		t.Fatalf("cancelled code replay: %d", got)
+	}
+	pending, e = issue(origin, origin+"/ui/", "", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	newID := pending["requestId"].(string)
+	cancel(pendingID, "unknown", false)
+	if got := exchange(origin, Data{"code": pending["code"], "managedController": b.URL, "requestId": newID}); got != 200 {
+		t.Fatalf("new grant exchange: %d", got)
+	}
+	pendingAck := response["managedAck"].(string)
+	cancel(newID, "cancelled", true)
+	cancel(newID, "cancelled", true)
+	if got := exchange(origin, Data{"ack": pendingAck, "managedController": b.URL, "requestId": newID}); got != 403 {
+		t.Fatalf("cancelled ACK replay: %d", got)
+	}
+	after, e := os.ReadFile(config)
+	if e != nil || !bytes.Equal(before, after) {
+		t.Fatal("cancellation changed backend configuration")
+	}
+
 	expired, e := issue(origin, origin+"/ui/", "", true)
 	if e != nil {
 		t.Fatal(e)
@@ -493,5 +544,6 @@ func TestManagedPairingGrant(t *testing.T) {
 	if got := exchange(origin, Data{"code": expired["code"], "managedController": b.URL, "requestId": expired["requestId"]}); got != 410 {
 		t.Fatalf("expired managed grant: %d", got)
 	}
+	cancel(g.RequestID, "expired", false)
 	status(g.RequestID, "expired")
 }

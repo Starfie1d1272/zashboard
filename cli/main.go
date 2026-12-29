@@ -191,7 +191,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
 
   profile list|show|add|edit|remove|use   Manage local Controller targets
   status                                Read the Controller version and reachability
-  capabilities                          Discover supported runtime reads
+  capabilities                          Discover Controller reads or local commands (--local)
   groups / nodes                        Inspect and change policy selections
   test / providers                      Probe or manage named resources
   rules / connections                   Inspect and control runtime policy
@@ -228,7 +228,7 @@ Use ZASHBOARD_CONFIG_DIR for isolated private profiles. Windows PowerShell examp
   $env:ZASHBOARD_CONFIG_DIR = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("zashboard-task-" + [guid]::NewGuid())
 The CLI creates this private directory; writable ancestors are also checked. Avoid shared Temp.`,
 	"status":       "zashboard --profile ID [--json] status\nRead the Controller, not Internet reachability through its proxies.",
-	"capabilities": "zashboard --profile ID [--json] capabilities\nReports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",
+	"capabilities": "zashboard --profile ID [--json] capabilities\nzashboard [--json] capabilities --local\nLocal lists built-in command help and edition offline. Reports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",
 	"feedback": `zashboard feedback add --expected TEXT --observed TEXT [--blocker TEXT] [--suggestion TEXT] [--domain DOMAIN] [--state STATE]
 zashboard feedback add --stdin
 zashboard feedback list [--json]
@@ -272,6 +272,9 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 	case "profile":
 		return a.profileCommand(args[1:])
 	case "status", "capabilities":
+		if args[0] == "capabilities" && len(args) == 2 && args[1] == "--local" {
+			return a.localCapabilities()
+		}
 		if len(args) != 1 {
 			return invalid(args[0], "Use --profile ID and --timeout before or after the command")
 		}
