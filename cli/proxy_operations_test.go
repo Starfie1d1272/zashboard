@@ -1,0 +1,182 @@
+package main
+
+import (
+	"context"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"sync"
+	"testing"
+	"time"
+)
+
+func proxyFixture(t *testing.T, handler http.HandlerFunc) *application {
+	t.Helper()
+	server := httptest.NewServer(handler)
+	t.Cleanup(server.Close)
+	t.Setenv("ZASHBOARD_CONFIG_DIR", t.TempDir()+"/state")
+	a := &application{timeout: 5 * time.Second}
+	r := a.profileCommand([]string{"add", "fixture", "--url", server.URL, "--no-auth"})
+	if r.Error != nil {
+		t.Fatalf("create fixture profile: %+v", r.Error)
+	}
+	a.profileID = "fixture"
+	return a
+}
+
+func fixtureReply(w http.ResponseWriter, data any) {
+	w.Header().Set("Content-Type", "application/json")
+	_ = json.NewEncoder(w).Encode(data)
+}
+
+func TestGroupSelectionVerifiesPinNotTraffic(t *testing.T) {
+	var mu sync.Mutex
+	var fixed string
+	var putCount, deleteCount int
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.EscapedPath() {
+		case "GET /group/A%2FB":
+			fixtureReply(w, map[string]any{"name": "A/B", "type": "URLTest", "all": []string{"m+1", "m2"}, "fixed": fixed, "now": "m2"})
+		case "PUT /proxies/A%2FB":
+			var data map[string]string
+			if json.NewDecoder(r.Body).Decode(&data) != nil || data["name"] != "m+1" || r.Header.Get("Content-Type") != "application/json" {
+				t.Errorf("unexpected select payload: %v", data)
+				w.WriteHeader(400)
+				return
+			}
+			putCount++
+			// The second write is acknowledged without changing the group.
+			if putCount == 1 {
+				fixed = data["name"]
+			}
+			w.WriteHeader(http.StatusNoContent)
+		case "DELETE /proxies/A%2FB":
+			deleteCount++
+			fixed = ""
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unplanned request: %s %s", r.Method, r.URL.EscapedPath())
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	selectArgs := []string{"select", "A/B", "m+1"}
+	r := a.groupsCommand(ctx, selectArgs)
+	if r.State != "verified" || r.Data.(map[string]any)["trafficRouteVerified"] != false {
+		t.Fatalf("expected fixed-state verification, not traffic verification: %+v", r)
+	}
+	if r := a.groupsCommand(ctx, []string{"unpin", "A/B"}); r.State != "verified" {
+		t.Fatalf("expected empty fixed member to verify unpin: %+v", r)
+	}
+	if r := a.groupsCommand(ctx, selectArgs); r.State != "unknown" || r.Error.Code != "readback_mismatch" {
+		t.Fatalf("a 204 without a changed pin is not proof: %+v", r)
+	}
+	if r := a.groupsCommand(ctx, []string{"select", "A/B", "not present"}); r.State != "failed" || r.Error.Code != "member_not_found" {
+		t.Fatalf("selection must validate membership before writing: %+v", r)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if putCount != 2 || deleteCount != 1 {
+		t.Fatalf("unexpected selection/unpin count: %d/%d", putCount, deleteCount)
+	}
+}
+
+func TestGroupProbeNeverCallsAnUnverifiedBuild(t *testing.T) {
+	var mu sync.Mutex
+	version := "v1.18.0"
+	var probes int
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.EscapedPath() {
+		case "GET /group/test":
+			fixtureReply(w, map[string]any{"name": "test", "type": "Fallback", "all": []string{"online", "offline", "missing"}, "fixed": "offline"})
+		case "GET /version":
+			fixtureReply(w, map[string]any{"meta": true, "version": version})
+		case "GET /group/test/delay":
+			probes++
+			query := r.URL.Query()
+			if query.Get("keep-fixed") != "true" || query.Get("url") != "https://example.invalid/204" || query.Get("timeout") != "3000" || query.Get("expected") != "204" {
+				t.Errorf("unexpected or unsafe group probe: %v", query)
+			}
+			fmt.Fprint(w, `{"online":8,"offline":0}`)
+		default:
+			t.Errorf("unplanned request: %s %s", r.Method, r.URL.EscapedPath())
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	args := []string{"group", "test", "--url", "https://example.invalid/204", "--expected", "204"}
+	if r := a.testCommand(ctx, args); r.State != "unsupported" {
+		t.Fatalf("unsafe build was not rejected: %+v", r)
+	}
+	mu.Lock()
+	if probes != 0 {
+		t.Errorf("unverified version triggered %d probes", probes)
+	}
+	version = "alpha-smart-15d3fbb"
+	mu.Unlock()
+	r := a.testCommand(ctx, args)
+	if r.State != "verified" {
+		t.Fatalf("verified pinned build did not report its samples: %+v", r)
+	}
+	samples := r.Data.(map[string]any)["samples"].(map[string]probeReading)
+	if samples["online"].DelayMS != 8 || samples["offline"].State != "failed" || samples["missing"].State != "unknown" {
+		t.Fatalf("could not distinguish success, failure and absent samples: %+v", samples)
+	}
+}
+
+func TestProviderRefreshAndHealthcheckNeedReadback(t *testing.T) {
+	var mu sync.Mutex
+	var checks, updates int
+	stale := time.Now().Add(-5 * time.Minute).UTC()
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.EscapedPath() {
+		case "GET /providers/proxies/p":
+			const target = "https://example.invalid/204"
+			latest := stale
+			if checks == 2 {
+				latest = time.Now().UTC()
+			}
+			fixtureReply(w, map[string]any{"name": "p", "type": "Proxy", "testUrl": target, "updatedAt": stale, "proxies": []any{
+				map[string]any{"name": "m", "type": "Socks5", "extra": map[string]any{target: map[string]any{
+					"history": []proxySample{{Time: latest, Delay: 42}},
+				}}},
+			}})
+		case "GET /providers/proxies/p/healthcheck":
+			checks++
+			w.WriteHeader(http.StatusNoContent)
+		case "GET /providers/rules":
+			count := 2
+			if updates > 0 {
+				count = 3
+			}
+			fixtureReply(w, map[string]any{"providers": map[string]any{"r": map[string]any{"name": "r", "ruleCount": count, "updatedAt": stale}}})
+		case "PUT /providers/rules/r":
+			updates++
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			t.Errorf("unplanned request: %s %s", r.Method, r.URL.EscapedPath())
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	if r := a.testCommand(ctx, []string{"provider", "p"}); r.State != "unknown" || r.Error.Code != "sample_missing" {
+		t.Fatalf("204 and stale history cannot prove a provider health check: %+v", r)
+	}
+	r := a.providersCommand(ctx, []string{"proxies", "healthcheck", "p"})
+	if r.State != "verified" || r.Data.(map[string]any)["samples"].(map[string]providerReading)["m"].DelayMS != 42 {
+		t.Fatalf("expected fresh provider history, got %+v", r)
+	}
+	if r := a.providersCommand(ctx, []string{"rules", "update", "r"}); r.State != "verified" {
+		t.Fatalf("changed rule count should verify observable refresh: %+v", r)
+	}
+	if r := a.providersCommand(ctx, []string{"rules", "update", "r"}); r.State != "unknown" || r.Error.Code != "refresh_unverified" {
+		t.Fatalf("unchanged rule inventory is not proof of refresh: %+v", r)
+	}
+}
