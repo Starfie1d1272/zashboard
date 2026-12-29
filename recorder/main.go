@@ -27,7 +27,7 @@ func main() {
 }
 func cmd(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected init, add, pair, serve, query or version")
+		return errors.New("expected init, add, pair, serve, query, export-legacy or version")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	p := f.String("config", defaultPath(), "private Recorder configuration")
@@ -45,6 +45,12 @@ func cmd(args []string, out io.Writer) error {
 	to := f.String("to", "", "RFC3339 end")
 	limit := f.Int("limit", 100, "page size")
 	cur := f.String("cursor", "", "opaque next cursor")
+	aggregate := f.Bool("aggregate", false, "aggregate observed connection counter deltas for --from and --to")
+	exportPath := f.String("output", "", "new offline JSONL export path (export-legacy)")
+	filters := map[string]*string{}
+	for _, key := range []string{"source", "group", "provider", "node", "target", "host", "connectionId", "chain", "providerChain", "rule", "rulePayload", "destinationIP", "process"} {
+		filters[key] = f.String(key, "", "exact history filter")
+	}
 	budget := f.Int64("budget", 32<<20, "per backend storage ceiling in bytes")
 	interval := f.Int("interval", 30, "passive poll interval, seconds")
 	listen := f.String("listen", addr, "loopback listener")
@@ -148,6 +154,20 @@ func cmd(args []string, out io.Writer) error {
 		return errors.New("unknown backend")
 	case "serve":
 		return serve(*p, c)
+	case "export-legacy":
+		b, e := backend(c, *id)
+		if e != nil {
+			return e
+		}
+		if *exportPath == "" {
+			return errors.New("--output is required; export never overwrites a file")
+		}
+		dir := filepath.Join(filepath.Dir(*p), "history")
+		if e = exportLegacyJournal(dir, b, *exportPath); e != nil {
+			return e
+		}
+		_, e = fmt.Fprintln(out, "Verified retained history exported; existing files unchanged.")
+		return e
 	case "query":
 		if !validID.MatchString(*id) {
 			return errors.New("invalid stable backend ID")
@@ -192,7 +212,17 @@ func cmd(args []string, out io.Writer) error {
 				q.Set(k, s)
 			}
 		}
-		r, e := http.NewRequest("GET", v+"/v1/backends/"+*id+"/history?"+q.Encode(), nil)
+		for k, value := range filters {
+			if *value != "" {
+				q.Set(k, *value)
+			}
+		}
+		endpoint := "history"
+		if *aggregate {
+			endpoint = "aggregate"
+			q.Del("limit")
+		}
+		r, e := http.NewRequest("GET", v+"/v1/backends/"+*id+"/"+endpoint+"?"+q.Encode(), nil)
 		if e != nil {
 			return errors.New("invalid request")
 		}
@@ -218,13 +248,28 @@ func serve(path string, c Config) error {
 	}
 	defer listener.Close()
 	dir := filepath.Join(filepath.Dir(path), "history")
+	if e = os.MkdirAll(dir, 0700); e != nil {
+		return e
+	}
+	var locks []*os.File
+	defer func() {
+		for _, f := range locks {
+			f.Close()
+		}
+	}()
 	m := map[string]*history{}
 	for _, b := range c.Backends {
+		lock, e := lockJournal(filepath.Join(dir, b.ID+".lock"))
+		if e != nil {
+			return e
+		}
+		locks = append(locks, lock)
 		h, e := openHistory(dir, b, c.Budget)
 		if e != nil {
 			return e
 		}
 		m[b.ID] = h
+		cleanupJournalTemps(dir, b.ID)
 	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

@@ -139,11 +139,20 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 		put(d, "target", target)
 		key := string(encoded([]string{name, providerName, target}))
 		v := h.event("health", at, ts, key, d)
-		_, seriesPreviouslyObserved := h.last["k:"+digest(key)]
-		if seriesPreviouslyObserved && h.healthFloor != "" && at <= h.healthFloor {
-			return
+		if !h.has(v) {
+			cut := h.healthFloors[v.Key]
+			if cut == "" {
+				cut = h.oldestDropped
+			}
+			if cut != "" && at <= cut {
+				// Preserve the observed late sample and its stable ID; we
+				// cannot tell whether its original event was already rolled
+				// up, so never count it as another unique archived result.
+				v.Data["retentionUncertain"] = true
+				h.lateHealth++
+			}
+			*out = append(*out, v)
 		}
-		*out = append(*out, v)
 	}
 	attributed := map[healthSample]bool{}
 	for target, history := range p.Extra {
@@ -188,6 +197,9 @@ func (h *history) poll(ctx context.Context, b Backend) {
 	h.Lock()
 	defer h.Unlock()
 	var out []row
+	if h.storageError {
+		out = append(out, h.event("coverage", ts, ts, "coverage:journal", Data{"stream": "journal", "state": "partial", "reason": "previous_write_failed"}))
+	}
 	for _, s := range []string{"version", "proxies", "providers", "connections"} {
 		why := outcomes[s]
 		if s == "connections" && !b.Connections {
@@ -202,18 +214,45 @@ func (h *history) poll(ctx context.Context, b Backend) {
 		h.state(&out, "controller", "version", ts, Data{"version": ver.Version, "meta": ver.Meta, "premium": ver.Premium})
 	}
 	owner := map[string]string{}
+	var providerSnapshot map[string]bool
+	providerBytes := 0
+	providerIncomplete := false
+	activeGroups := map[string]bool{}
 	if outcomes["providers"] == "" {
 		present := map[string]bool{}
 		for n := range providers.Providers {
-			present[redactString(n, h.secrets)] = true
+			name := redactString(n, h.secrets)
+			present[name] = true
 		}
-		for _, previous := range h.last {
-			if previous.Kind != "provider" || previous.Data["present"] == false {
-				continue
-			}
-			name, _ := previous.Data["provider"].(string)
+		for name := range h.providerNames {
 			if !present[name] {
 				h.state(&out, "provider", "provider:"+name, ts, Data{"provider": name, "present": false})
+			}
+		}
+		providerSnapshot = map[string]bool{}
+		providerLabels := make([]string, 0, len(present))
+		for name := range present {
+			providerLabels = append(providerLabels, name)
+		}
+		sort.Strings(providerLabels)
+		for _, name := range providerLabels {
+			if len(providerSnapshot) < 2048 && providerBytes+len(name) <= 256<<10 {
+				providerSnapshot[name] = true
+				providerBytes += len(name)
+			} else {
+				providerIncomplete = true
+			}
+		}
+		if providerIncomplete || h.providerCacheIncomplete {
+			h.replaceStream(&out, "providers", "partial", "provider_state_cache_limit", ts)
+		}
+		activeProviderKeys := map[string]bool{}
+		for n := range providers.Providers {
+			activeProviderKeys["k:"+digest("provider:"+n)] = true
+		}
+		for key, ref := range h.last {
+			if ref.Kind == "provider" && !activeProviderKeys[key] {
+				delete(h.last, key)
 			}
 		}
 		for n, p := range providers.Providers {
@@ -238,6 +277,9 @@ func (h *history) poll(ctx context.Context, b Backend) {
 				} else if old != n {
 					owner[v.Name] = ""
 				}
+				if v.All != nil {
+					activeGroups["k:"+digest("group:"+v.Name)] = true
+				}
 				h.proxy(&out, v, n, ts)
 			}
 		}
@@ -251,10 +293,53 @@ func (h *history) poll(ctx context.Context, b Backend) {
 			if o == "" {
 				o = owner[p.Name]
 			}
+			if p.All != nil {
+				activeGroups["k:"+digest("group:"+p.Name)] = true
+			}
 			h.proxy(&out, p, o, ts)
+		}
+		if outcomes["providers"] == "" {
+			for key, v := range h.last {
+				if v.Kind == "group" && !activeGroups[key] {
+					delete(h.last, key)
+				}
+			}
 		}
 	}
 	if b.Connections && outcomes["connections"] == "" {
+		limit := 32768
+		if h.budget <= 8<<20 {
+			limit = 8192
+		}
+		limited := false
+		active := map[string]bool{}
+		for _, c := range conns.Connections {
+			if c.ID != "" {
+				active["k:"+digest("conn:"+c.ID)] = true
+			}
+		}
+		current, _ := time.Parse(time.RFC3339Nano, ts)
+		for key, t := range h.departed {
+			when, _ := time.Parse(time.RFC3339Nano, t)
+			if current.Sub(when) > 2*time.Hour {
+				delete(h.departed, key)
+			}
+		}
+		for key := range h.rawCounters {
+			if !active[key] {
+				if len(h.departed) < limit {
+					h.departed[key] = ts
+				} else {
+					limited = true
+				}
+				delete(h.rawCounters, key)
+			}
+		}
+		for key, v := range h.last {
+			if v.Kind == "connection" && !active[key] {
+				delete(h.last, key)
+			}
+		}
 		for _, c := range conns.Connections {
 			if c.ID == "" {
 				continue
@@ -268,19 +353,55 @@ func (h *history) poll(ctx context.Context, b Backend) {
 				d["providerChains"] = c.ProviderChains
 			}
 			key := "conn:" + c.ID
-			p, ok := h.last["k:"+digest(key)]
-			if ok && string(encoded(p.Data["chains"])) == string(encoded(c.Chains)) {
+			cacheKey := "k:" + digest(key)
+			p, hasStored := h.last[cacheKey]
+			raw, hasRaw := h.rawCounters[cacheKey]
+			reset := (hasRaw && (c.Upload < raw.upload || c.Download < raw.download)) || (hasStored && p.CountersValid && (c.Upload < p.Upload || c.Download < p.Download))
+			_, reappeared := h.departed[cacheKey]
+			if reappeared {
+				delete(h.departed, cacheKey)
+				d["connectionReappeared"] = true
+			}
+			if reset {
+				d["counterResetObserved"] = true
+			}
+			if hasRaw || len(h.rawCounters) < limit {
+				h.rawCounters[cacheKey] = rawCounter{c.Upload, c.Download}
+			} else {
+				limited = true
+			}
+			if hasStored && hasRaw && !reset && !reappeared {
 				t, _ := time.Parse(time.RFC3339Nano, p.Observed)
-				if time.Since(t) < 5*time.Minute && string(encoded(p.Data["providerChains"])) == string(encoded(d["providerChains"])) {
+				if current.Sub(t) < 5*time.Minute && p.MetaHash == metadataHash(redact(d, h.secrets).(Data)) {
 					continue
 				}
 			}
-			h.state(&out, "connection", key, ts, d)
+			if reset || reappeared {
+				// An independently observed boundary is an event even when
+				// counters happen to equal a previous reset's saved values.
+				out = append(out, h.event("connection", ts, ts, key, d))
+			} else {
+				h.state(&out, "connection", key, ts, d)
+			}
 		}
+		if limited {
+			h.replaceStream(&out, "connections", "partial", "connection_tracking_limit", ts)
+		}
+	}
+	if h.lateHealth > 0 {
+		h.setStream(&out, "health-retention", "partial", "archived_series_replay_uncertain", ts)
+		h.lateHealth = 0
+	} else if h.streams["health-retention"].State == "partial" {
+		h.setStream(&out, "health-retention", "ok", "", ts)
 	}
 	h.pollAt = ts
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })
 	h.storageError = h.commit(out, ts) != nil
+	if !h.storageError && providerSnapshot != nil {
+		h.providerNames = providerSnapshot
+		h.providerNameBytes = providerBytes
+		h.providerCacheIncomplete = providerIncomplete
+	}
 }
 func (h *history) run(ctx context.Context, b Backend, seconds int) {
 	h.Lock()
