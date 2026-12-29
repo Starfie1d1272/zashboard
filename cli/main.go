@@ -198,7 +198,7 @@ zashboard profile use ID
 
 An authenticated non-loopback HTTP Controller requires HTTPS. --token-env takes a variable name, not the token.
 Use ZASHBOARD_CONFIG_DIR for isolated private profiles. Windows PowerShell example:
-  $env:ZASHBOARD_CONFIG_DIR = Join-Path $env:LOCALAPPDATA ("zashboard-task-" + [guid]::NewGuid())
+  $env:ZASHBOARD_CONFIG_DIR = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("zashboard-task-" + [guid]::NewGuid())
 The CLI creates this private directory; writable ancestors are also checked. Avoid shared Temp.`,
 	"status":       "zashboard --profile ID [--json] status\nRead the Controller, not Internet reachability through its proxies.",
 	"capabilities": "zashboard --profile ID [--json] capabilities\nReports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",

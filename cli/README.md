@@ -29,7 +29,7 @@ zashboard --json profile list
 
 `--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. JSON and JSONL are UTF-8. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities use Controller scope and version-and-root-only discovery; read/write/probe domain states not actually probed remain unknown.
 
-On Windows, a shell using a legacy console code page may misdecode Unicode names before JSON parsing. Capture UTF-8 explicitly (without changing global locale or terminal settings):
+On Windows, a shell using a legacy console code page may misdecode Unicode names before JSON parsing. In PowerShell 7+, capture UTF-8 explicitly (without changing global locale or terminal settings):
 
 ~~~powershell
 $start = [Diagnostics.ProcessStartInfo]::new("zashboard.exe")
