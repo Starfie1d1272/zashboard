@@ -22,7 +22,12 @@ func currentSID() (*windows.SID, error) {
 	return user.User.Sid, nil
 }
 
-func windowsPrivate(path string, user *windows.SID) bool {
+func trustedPrincipal(sid, user *windows.SID) bool {
+	return sid != nil && sid.IsValid() && (sid.Equals(user) ||
+		sid.IsWellKnown(windows.WinLocalSystemSid) || sid.IsWellKnown(windows.WinBuiltinAdministratorsSid))
+}
+
+func safeWindowsState(path string, user *windows.SID, private bool) bool {
 	ptr, err := windows.UTF16PtrFromString(path)
 	if err != nil {
 		return false
@@ -36,7 +41,7 @@ func windowsPrivate(path string, user *windows.SID) bool {
 		return false
 	}
 	owner, _, err := sd.Owner()
-	if err != nil || owner == nil || !owner.Equals(user) {
+	if err != nil || !trustedPrincipal(owner, user) || (private && !owner.Equals(user)) {
 		return false
 	}
 	acl, _, err := sd.DACL()
@@ -53,7 +58,14 @@ func windowsPrivate(path string, user *windows.SID) bool {
 			continue
 		case windows.ACCESS_ALLOWED_ACE_TYPE:
 			sid := (*windows.SID)(unsafe.Pointer(&ace.SidStart))
-			if !sid.IsValid() || (!sid.Equals(user) && !sid.IsWellKnown(windows.WinLocalSystemSid) && !sid.IsWellKnown(windows.WinBuiltinAdministratorsSid)) {
+			// Ancestors may grant other principals read/traverse access. They
+			// cannot grant the ability to replace the path or alter its DACL.
+			const changingRights = windows.GENERIC_ALL | windows.GENERIC_WRITE |
+				windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER |
+				windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA |
+				windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES | 0x0040 // FILE_DELETE_CHILD
+			if !trustedPrincipal(sid, user) && (private ||
+				(ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&changingRights != 0)) {
 				return false
 			}
 		default:
@@ -66,7 +78,7 @@ func windowsPrivate(path string, user *windows.SID) bool {
 
 func privateStateFile(path string, _ os.FileInfo) bool {
 	user, err := currentSID()
-	return err == nil && windowsPrivate(path, user)
+	return err == nil && safeWindowsState(path, user, true)
 }
 
 func mkdirPrivate(path string, user *windows.SID) error {
@@ -99,8 +111,8 @@ func stateDirectory(path string, create bool) error {
 	}
 	// Check each path from the actual OS account folder, not an environment-
 	// supplied APPDATA root. A private leaf alone does not protect against replacement.
-	if !windowsPrivate(home, user) {
-		return errors.New("Windows LocalAppData is not private")
+	if !safeWindowsState(home, user, false) {
+		return errors.New("Windows LocalAppData owner or outer permissions are unsafe")
 	}
 	dir := home
 	for _, part := range strings.Split(rel, string(filepath.Separator)) {
@@ -115,7 +127,7 @@ func stateDirectory(path string, create bool) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || !windowsPrivate(dir, user) {
+		if !info.IsDir() || !safeWindowsState(dir, user, dir == path) {
 			return errors.New("Windows CLI state path is not private")
 		}
 	}
