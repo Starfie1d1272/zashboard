@@ -326,3 +326,67 @@ func TestCancelledBatchDoesNotStartUnattemptedItems(t *testing.T) {
 		}
 	}
 }
+
+func TestGroupAndProviderWithoutAnySuccessfulSample(t *testing.T) {
+	const target = "https://fixture.invalid/204"
+	var mu sync.Mutex
+	complete := false
+	var fresh time.Time
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.Path {
+		case "GET /version":
+			fixtureReply(w, map[string]any{"version": "alpha-399800c", "meta": true})
+		case "GET /group/g":
+			fixtureReply(w, map[string]any{"name": "g", "type": "Selector", "all": []string{"one", "two"}})
+		case "GET /group/g/delay":
+			d := map[string]int{"one": 0}
+			if complete {
+				d["two"] = 0
+			}
+			fixtureReply(w, d)
+		case "GET /providers/proxies/p":
+			member := func(name string) map[string]any {
+				h := []proxySample{}
+				if !fresh.IsZero() && (name == "one" || complete) {
+					h = append(h, proxySample{Time: fresh, Delay: 0})
+				}
+				return map[string]any{"name": name, "type": "Socks5", "extra": map[string]any{target: map[string]any{"history": h}}}
+			}
+			fixtureReply(w, map[string]any{"name": "p", "testUrl": target, "proxies": []any{member("one"), member("two")}})
+		case "GET /providers/proxies/p/healthcheck":
+			fresh = time.Now().UTC()
+			w.WriteHeader(204)
+		default:
+			t.Errorf("unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	g := a.testCommand(ctx, []string{"group", "g", "--url", target})
+	if g.State != "unknown" || g.Error.Code != "sample_missing" || g.Error.exit != 4 {
+		t.Fatal("partial failed+missing group samples must not be verified")
+	}
+	gs := g.Data.(map[string]any)["samples"].(map[string]probeReading)
+	if gs["one"].State != "failed" || gs["two"].State != "unknown" {
+		t.Fatal("group evidence was fabricated or lost")
+	}
+	p := a.testCommand(ctx, []string{"provider", "p"})
+	if p.State != "unknown" || p.Error.Code != "sample_missing" {
+		t.Fatal("partial failed+missing provider samples must not be verified")
+	}
+	ps := p.Data.(map[string]any)["samples"].(map[string]providerReading)
+	if ps["one"].State != "failed" || ps["two"].State != "unknown" {
+		t.Fatal("provider evidence was fabricated or lost")
+	}
+	mu.Lock()
+	complete = true
+	mu.Unlock()
+	if g = a.testCommand(ctx, []string{"group", "g", "--url", target}); g.State != "failed" || g.Error.Code != "test_failed" {
+		t.Fatal("fully failed group samples must remain a measured failure")
+	}
+	if p = a.testCommand(ctx, []string{"provider", "p"}); p.State != "failed" || p.Error.Code != "test_failed" {
+		t.Fatal("fully failed provider samples must remain a measured failure")
+	}
+}

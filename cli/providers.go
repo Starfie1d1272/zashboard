@@ -397,8 +397,12 @@ func (a *application) providerHealthcheck(ctx context.Context, op, name string) 
 	ev = append(ev, readEvidence{"GET", "/providers/proxies/{provider}", "verified"})
 	samples, captured, passed := providerSamples(before, after, started)
 	data["samples"] = samples
-	if captured == 0 {
-		r := failed(op, p.ID, unknown("sample_missing", "Controller accepted the provider health check, but no fresh configured-target samples were observed"))
+	if captured == 0 || (passed == 0 && captured < len(samples)) {
+		message := "Controller accepted the provider health check, but no fresh configured-target samples were observed"
+		if captured > 0 {
+			message = "No successful fresh configured-target sample was observed and some provider member results are missing"
+		}
+		r := failed(op, p.ID, unknown("sample_missing", message))
 		r.Data, r.Evidence = data, ev
 		return r
 	}

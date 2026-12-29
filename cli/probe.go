@@ -248,8 +248,12 @@ func runGroupProbe(ctx context.Context, c *controllerClient, op, id, name string
 	}
 	data["samples"] = samples
 	evidence := []readEvidence{{"GET", "/version", "verified"}, {"GET", route, "verified"}}
-	if captured == 0 {
-		r := failed(op, id, unknown("sample_missing", "Controller returned no usable group delay samples"))
+	if captured == 0 || (passed == 0 && captured < len(samples)) {
+		message := "Controller returned no usable group delay samples"
+		if captured > 0 {
+			message = "No successful group delay sample was observed and some member results are missing"
+		}
+		r := failed(op, id, unknown("sample_missing", message))
 		r.Data, r.Evidence = data, evidence
 		return r
 	}
