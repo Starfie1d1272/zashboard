@@ -1,4 +1,4 @@
-package main
+package recorder
 
 import (
 	"crypto/subtle"
