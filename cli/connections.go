@@ -25,6 +25,7 @@ type connectionIdentity struct {
 type connectionSnapshot struct {
 	Connections json.RawMessage `json:"connections"`
 	entries     []connectionIdentity
+	normalized  json.RawMessage
 }
 
 func parseConnections(raw json.RawMessage) (connectionSnapshot, *commandError) {
@@ -32,6 +33,21 @@ func parseConnections(raw json.RawMessage) (connectionSnapshot, *commandError) {
 	if json.Unmarshal(raw, &snap) != nil || snap.Connections == nil ||
 		json.Unmarshal(snap.Connections, &snap.entries) != nil {
 		return snap, unknown("invalid_connections", "Controller did not supply a usable connections snapshot")
+	}
+	// Mihomo encodes a nil tracker slice as null. Keep the CLI collection
+	// iterable when there are no connections, without discarding other fields.
+	snap.normalized = raw
+	if snap.entries == nil {
+		var object map[string]json.RawMessage
+		if json.Unmarshal(raw, &object) != nil {
+			return snap, unknown("invalid_connections", "Controller did not supply a usable connections snapshot")
+		}
+		object["connections"] = json.RawMessage("[]")
+		var err error
+		snap.normalized, err = json.Marshal(object)
+		if err != nil {
+			return snap, unknown("invalid_connections", "Could not normalize the connections snapshot")
+		}
 	}
 	ids := make(map[string]bool, len(snap.entries))
 	for _, item := range snap.entries {
@@ -49,7 +65,7 @@ func getConnections(ctx context.Context, c *controllerClient) (json.RawMessage, 
 		return nil, connectionSnapshot{}, e
 	}
 	snapshot, e := parseConnections(raw)
-	return raw, snapshot, e
+	return snapshot.normalized, snapshot, e
 }
 
 func (a *application) connectionsCommand(ctx context.Context, args []string) result {

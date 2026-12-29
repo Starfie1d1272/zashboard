@@ -208,3 +208,71 @@ func TestAuthenticatedWatchOverLocalTransport(t *testing.T) {
 		t.Fatalf("Expected quiet log stream to finish at duration: %+v", r)
 	}
 }
+
+func TestEmptyConnectionsMachineContract(t *testing.T) {
+	const raw = `{"uploadTotal":9007199254740993,"downloadTotal":0,"connections":null,"memory":42}`
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != "GET" || r.URL.Path != "/connections" {
+			t.Errorf("Unexpected request %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(404)
+			return
+		}
+		if r.Header.Get("Upgrade") != "websocket" {
+			fmt.Fprint(w, raw)
+			return
+		}
+		conn, err := websocket.Accept(w, r, nil)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		defer conn.CloseNow()
+		ctx, cancel := context.WithTimeout(context.Background(), time.Second)
+		defer cancel()
+		if err := conn.Write(ctx, websocket.MessageText, []byte(raw)); err != nil {
+			t.Error(err)
+		}
+	}))
+	defer srv.Close()
+	var out bytes.Buffer
+	a := runtimeFixture(t, profile{ID: "fixture", Transport: "http", Endpoint: srv.URL}, &out)
+	assertSnapshot := func(data json.RawMessage) {
+		t.Helper()
+		var snap map[string]json.RawMessage
+		if err := json.Unmarshal(data, &snap); err != nil || string(snap["connections"]) != "[]" ||
+			string(snap["uploadTotal"]) != "9007199254740993" || string(snap["memory"]) != "42" {
+			t.Fatalf("Unexpected machine snapshot: %s", data)
+		}
+	}
+	type output struct {
+		State string          `json:"state"`
+		Data  json.RawMessage `json:"data"`
+	}
+	if exit := a.run(context.Background(), []string{"--json", "connections", "list"}); exit != 0 {
+		t.Fatalf("List exited %d", exit)
+	}
+	var listed output
+	if err := json.Unmarshal(out.Bytes(), &listed); err != nil || listed.State != "verified" {
+		t.Fatalf("Unexpected list output: %s", out.Bytes())
+	}
+	assertSnapshot(listed.Data)
+	out.Reset()
+	if exit := a.run(context.Background(), []string{"--json", "connections", "watch", "--limit", "1"}); exit != 0 {
+		t.Fatalf("Watch exited %d", exit)
+	}
+	dec := json.NewDecoder(&out)
+	var watched, summary output
+	if err := dec.Decode(&watched); err != nil || watched.State != "verified" {
+		t.Fatal("Missing watch sample")
+	}
+	var event struct {
+		Sample json.RawMessage `json:"sample"`
+	}
+	if err := json.Unmarshal(watched.Data, &event); err != nil {
+		t.Fatal(err)
+	}
+	assertSnapshot(event.Sample)
+	if err := dec.Decode(&summary); err != nil || summary.State != "verified" {
+		t.Fatal("Missing watch summary")
+	}
+}

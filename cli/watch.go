@@ -101,7 +101,18 @@ func (a *application) watchCommand(ctx context.Context, domain string, args []st
 			end, outErr = "invalid_sample", unknown("invalid_watch_sample", "Controller did not send a text JSON sample")
 			break
 		}
-		human, warmup, e := describeWatchSample(domain, raw, query.Get("format"), count == 0, c.token)
+		var human string
+		var warmup bool
+		if domain == "connections" {
+			var snap connectionSnapshot
+			snap, e = parseConnections(raw)
+			if e == nil {
+				raw = snap.normalized
+				human = fmt.Sprintf("%d active connections", len(snap.entries))
+			}
+		} else {
+			human, warmup, e = describeWatchSample(domain, raw, query.Get("format"), count == 0, c.token)
+		}
 		if e != nil {
 			end, outErr = "invalid_sample", e
 			break
@@ -181,12 +192,6 @@ func (c *controllerClient) openRuntimeWatch(ctx context.Context, domain string, 
 
 func describeWatchSample(domain string, raw []byte, format string, first bool, token string) (string, bool, *commandError) {
 	switch domain {
-	case "connections":
-		snap, e := parseConnections(raw)
-		if e != nil {
-			return "", false, e
-		}
-		return fmt.Sprintf("%d active connections", len(snap.entries)), false, nil
 	case "traffic":
 		var fields struct {
 			Up   *int64 `json:"up"`
