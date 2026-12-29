@@ -297,7 +297,7 @@ func (a *application) connectionSelectionCommand(ctx context.Context, args []str
 			if destination == "" {
 				destination = entry.Metadata.DestinationIP
 			}
-			fmt.Fprintf(&human, "\n%q  %q", entry.ID, destination)
+			fmt.Fprintf(&human, "\n%q  %q", redactRuntimeString(entry.ID, c.token), redactRuntimeString(destination, c.token))
 		}
 		r := verified(op, p.ID, safeRuntimeJSON(raw, c.token), human.String())
 		r.Evidence = []readEvidence{{"GET", "/connections", "verified"}}

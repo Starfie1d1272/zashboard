@@ -147,3 +147,20 @@ func TestConnectionsCloseExplicitIDsAndReadbackFailure(t *testing.T) {
 		t.Fatal("misleading output")
 	}
 }
+
+func TestFilteredConnectionListRedactsExactControllerCredential(t *testing.T) {
+	a := maintenanceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `{"connections":[{"id":"private-controller-token","metadata":{"host":"private-controller-token.example"}},{"id":"normal","metadata":{"host":"normal.example"}}]}`)
+	})
+	r := a.connectionsCommand(context.Background(), []string{"list", "--host", "example"})
+	if r.State != "verified" {
+		t.Fatal("filtered list failed")
+	}
+	raw, _ := json.Marshal(r.Data)
+	if strings.Contains(r.human, "private-controller-token") || strings.Contains(string(raw), "private-controller-token") {
+		t.Fatal("exact Controller credential disclosed")
+	}
+	if !strings.Contains(r.human, "normal.example") || !strings.Contains(string(raw), "normal.example") {
+		t.Fatal("normal host should not be hidden")
+	}
+}
