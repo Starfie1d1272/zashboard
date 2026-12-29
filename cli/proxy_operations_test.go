@@ -180,3 +180,54 @@ func TestProviderRefreshAndHealthcheckNeedReadback(t *testing.T) {
 		t.Fatalf("unchanged rule inventory is not proof of refresh: %+v", r)
 	}
 }
+
+func TestProxyMutationsServerErrorLeavesOutcomeUnknown(t *testing.T) {
+	var mu sync.Mutex
+	fixed := "old"
+	providerCount := 2
+	var selectWrites, unpinWrites, providerWrites int
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		switch r.Method + " " + r.URL.EscapedPath() {
+		case "GET /group/g":
+			fixtureReply(w, map[string]any{"name": "g", "type": "URLTest", "all": []string{"old", "new"}, "fixed": fixed})
+		case "PUT /proxies/g":
+			selectWrites++
+			fixed = "new"
+			w.WriteHeader(http.StatusInternalServerError)
+		case "DELETE /proxies/g":
+			unpinWrites++
+			fixed = ""
+			w.WriteHeader(http.StatusBadGateway)
+		case "GET /providers/rules":
+			fixtureReply(w, map[string]any{"providers": map[string]any{"r": map[string]any{"name": "r", "ruleCount": providerCount}}})
+		case "PUT /providers/rules/r":
+			providerWrites++
+			providerCount++
+			w.WriteHeader(http.StatusServiceUnavailable)
+		default:
+			t.Errorf("unplanned request: %s %s", r.Method, r.URL.EscapedPath())
+			w.WriteHeader(500)
+		}
+	})
+	ctx := context.Background()
+	for _, c := range []struct {
+		run    func() result
+		status int
+	}{
+		{func() result { return a.groupsCommand(ctx, []string{"select", "g", "new"}) }, http.StatusInternalServerError},
+		{func() result { return a.groupsCommand(ctx, []string{"unpin", "g"}) }, http.StatusBadGateway},
+		{func() result { return a.providersCommand(ctx, []string{"rules", "update", "r"}) }, http.StatusServiceUnavailable},
+	} {
+		r := c.run()
+		if r.State != "unknown" || r.Error == nil || r.Error.Code != "mutation_unconfirmed" || r.Error.HTTPStatus != c.status {
+			t.Fatalf("server error after applied mutation must be unknown: %+v", r)
+		}
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if selectWrites != 1 || unpinWrites != 1 || providerWrites != 1 || fixed != "" || providerCount != 3 {
+		t.Fatalf("unexpected final state or duplicate writes: %d %d %d, fixed=%q, providerCount=%d", selectWrites, unpinWrites, providerWrites, fixed, providerCount)
+	}
+}

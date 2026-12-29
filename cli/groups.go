@@ -149,7 +149,7 @@ func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args [
 		return failed(op, id, unsupported("A manual Selector has no automatic selection to restore"))
 	}
 	if e := c.request(ctx, method, []string{"proxies", before.Name}, nil, body, nil); e != nil {
-		return failed(op, id, e)
+		return failed(op, id, runtimeMutationError(e, "Controller does not expose this policy group mutation"))
 	}
 	ev := []readEvidence{{method, "/proxies/{group}", "accepted"}}
 	after, e := readPolicyGroup(ctx, c, before.Name)

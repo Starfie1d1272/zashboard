@@ -189,7 +189,7 @@ func updateProvider(ctx context.Context, c *controllerClient, op, id, kind, name
 	}
 	route := "/providers/" + kind + "/{provider}"
 	if e := c.request(ctx, http.MethodPut, []string{"providers", kind, name}, nil, nil, nil); e != nil {
-		return failed(op, id, e)
+		return failed(op, id, runtimeMutationError(e, "Controller does not expose this provider update"))
 	}
 	ev := []readEvidence{{"PUT", route, "accepted"}}
 	readRoute := route
