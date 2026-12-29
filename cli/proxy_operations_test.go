@@ -266,3 +266,41 @@ func TestProviderListingClassifiesWithoutFiltering(t *testing.T) {
 		t.Fatalf("provider entries were lost or misclassified: %+v", providers)
 	}
 }
+
+func TestSmartWeightsNormalizesOnlyEmptyGroupRankings(t *testing.T) {
+	var mu sync.Mutex
+	body := `{"weights":{"Empty":null,"Cached":[{"Name":"Node","Rank":"S","Weight":8.5}]},"errors":{"Unavailable":"backend error"}}`
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		defer mu.Unlock()
+		if r.Method != http.MethodGet || r.URL.Path != "/group/weights" {
+			t.Errorf("unexpected weight request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		fmt.Fprint(w, body)
+	})
+	r := a.smartWeights(context.Background(), nil)
+	if r.State != "verified" {
+		t.Fatalf("valid Smart mixed result should be accepted: %+v", r)
+	}
+	d := r.Data.(map[string]any)
+	weights := d["weights"].(map[string][]smartWeight)
+	if weights["Empty"] == nil || len(weights["Empty"]) != 0 ||
+		len(weights["Cached"]) != 1 || weights["Cached"][0] != (smartWeight{Name: "Node", Rank: "S", Weight: 8.5}) ||
+		len(weights) != 2 || len(d["unavailableGroups"].([]string)) != 1 || d["unavailableGroups"].([]string)[0] != "Unavailable" {
+		t.Fatalf("empty ranking normalization altered valid values or errors: %+v", d)
+	}
+	mu.Lock()
+	body = `{"weights":{},"errors":{"Unavailable":"backend error"}}`
+	mu.Unlock()
+	if r := a.smartWeights(context.Background(), nil); r.State != "unknown" || r.Error.Code != "weights_unavailable" {
+		t.Fatalf("all unavailable groups must remain unknown: %+v", r)
+	}
+	mu.Lock()
+	body = `{"name":"weights","type":"Selector","all":["DIRECT"]}`
+	mu.Unlock()
+	if r := a.smartWeights(context.Background(), nil); r.State != "unsupported" {
+		t.Fatalf("an official-only policy group named weights is not Smart: %+v", r)
+	}
+}

@@ -70,6 +70,13 @@ func (a *application) smartWeights(ctx context.Context, args []string) result {
 	if data.Weights == nil {
 		return failed(op, p.ID, unsupported("Controller did not expose the Smart weight envelope"))
 	}
+	// Smart's all-group endpoint may serialize an empty cached ranking as null
+	// (the single-group route emits []). Keep every group and use one list shape.
+	for group, weights := range data.Weights {
+		if weights == nil {
+			data.Weights[group] = []smartWeight{}
+		}
+	}
 	unavailable := make([]string, 0, len(data.Errors))
 	for group := range data.Errors {
 		unavailable = append(unavailable, group)
