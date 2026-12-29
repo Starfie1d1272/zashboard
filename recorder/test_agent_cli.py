@@ -12,6 +12,32 @@ import threading
 import time
 
 binary = str(Path(sys.argv[1]).resolve())
+integrated = "--history" in sys.argv[2:]
+prefix = [binary, "--json", "history"] if integrated else [binary]
+unhealthy_code = 4 if integrated else 3
+
+def command(*args):
+    return prefix + [arg for arg in args if not (integrated and arg == "--json")]
+
+def payload(stdout, args):
+    if not integrated:
+        return stdout
+    if args[0] == "query" and "--all" in args:
+        envelopes = [json.loads(line) for line in stdout.splitlines()]
+        assert envelopes and envelopes[-1]["data"]["kind"] == "summary"
+        assert all(x["schemaVersion"] == 1 and x["operation"] == "history query" for x in envelopes)
+        rows = [x["data"]["sample"] for x in envelopes[:-1]]
+        assert envelopes[-1]["data"]["samples"] == len(rows)
+        return "\n".join(json.dumps(row) for row in rows)
+    result = json.loads(stdout)
+    assert result["schemaVersion"] == 1
+    data = result.get("data", {})
+    if "help" in data:
+        return data["help"]
+    if "output" in data:
+        return data["output"]
+    return json.dumps(data)
+
 target = "https://fixture.invalid/"
 secret = "fixture-controller-secret"
 at = datetime.datetime.now(datetime.timezone.utc).isoformat()
@@ -47,10 +73,10 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         port = listener.getsockname()[1]
 
     def run(*args, code=0):
-        p = subprocess.run([binary, *args], capture_output=True, text=True, env=env, timeout=15)
+        p = subprocess.run(command(*args), capture_output=True, text=True, env=env, timeout=15)
         assert p.returncode == code, (args[0], p.returncode, p.stderr)
         assert secret not in p.stdout + p.stderr
-        return p.stdout
+        return payload(p.stdout, args)
 
     assert "diagnose" in run("--help")
     assert json.loads(run("version", "--json"))["protocolVersion"] == 1
@@ -59,16 +85,16 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         f"http://127.0.0.1:{server.server_port}", "--secret-env", "FIXTURE_CONTROLLER_SECRET", "--connections")
     assert json.loads(run("config", "list", "--config", config))["backends"][0]["id"] == "fixture"
     assert json.loads(run("config", "set", "--config", config, "--interval", "1"))["changed"] is False
-    process = subprocess.Popen([binary, "serve", "--config", config], env=env,
+    process = subprocess.Popen(command("serve", "--config", config), env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
         for _ in range(100):
-            p = subprocess.run([binary, "status", "--config", config], capture_output=True,
+            p = subprocess.run(command("status", "--config", config), capture_output=True,
                                text=True, env=env, timeout=15)
             if p.returncode == 0:
-                assert json.loads(p.stdout)["healthy"]
+                assert json.loads(payload(p.stdout, ["status"]))["healthy"]
                 break
-            assert p.returncode == 3, p.stderr
+            assert p.returncode == unhealthy_code, p.stderr
             time.sleep(0.1)
         else:
             raise AssertionError("fixture Recorder never became healthy")
@@ -84,7 +110,7 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
     finally:
         process.terminate()
         process.wait(timeout=15)
-    assert not json.loads(run("status", "--config", config, code=3))["healthy"]
+    assert not json.loads(run("status", "--config", config, code=unhealthy_code))["healthy"]
     check = json.loads(run("verify", *scope))
     assert check["state"] == "verified" and check["rows"] >= len(rows)
     assert not json.loads(run("migration-check", *scope))["migrationRequired"]

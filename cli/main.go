@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"flag"
 	"fmt"
+	recorder "github.com/Starfie1d1272/zashboard/recorder/core"
 	"io"
 	"os"
 	"os/signal"
@@ -43,6 +44,7 @@ type result struct {
 	Error         *commandError `json:"error,omitempty"`
 	Evidence      any           `json:"evidence,omitempty"`
 	human         string
+	streamed      bool
 	jsonl         []feedbackEntry
 }
 
@@ -170,6 +172,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   traffic / memory / logs               Watch bounded runtime streams
   config / dns / cache                  Read and manage runtime configuration
   geo / core / ui / smart               Controller maintenance and Smart controls
+  history / history service             Runtime Recorder history and service
   feedback add|list|export|clear         Manage explicitly written local feedback
   version                               Print product version and build identity
 
@@ -179,7 +182,8 @@ ZASHBOARD_FEEDBACK_HINT=0 hides development hints.
 Use zashboard COMMAND --help for arguments.`
 
 var help = map[string]string{
-	"groups": groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
+	"history": historyHelp,
+	"groups":  groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
 	"rules": rulesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
 	"memory": memoryHelp, "logs": logsHelp, "config": configHelp, "dns": dnsHelp,
 	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": uiHelp,
@@ -215,6 +219,9 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 			s += "\nDevelopment candidate: record reproducible CLI friction with zashboard feedback add."
 		}
 		return verified("help", "", map[string]string{"help": s}, s)
+	}
+	if len(args) >= 3 && args[0] == "history" && oneOf(args[len(args)-1], "--help", "-h") {
+		return a.historyCommand(ctx, args[1:])
 	}
 	if len(args) >= 2 && oneOf(args[len(args)-1], "--help", "-h") {
 		if s, ok := help[args[0]]; ok {
@@ -270,6 +277,8 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 			return a.smartWeights(ctx, args[2:])
 		}
 		return a.smartMaintenanceCommand(ctx, args[1:])
+	case "history":
+		return a.historyCommand(ctx, args[1:])
 	case "feedback":
 		return a.feedbackCommand(args[1:])
 	default:
@@ -306,6 +315,8 @@ func (a *application) run(ctx context.Context, args []string) int {
 		err = json.NewEncoder(a.out).Encode(r)
 	case r.Error != nil:
 		_, err = fmt.Fprintln(a.errout, r.Error.Message)
+	case r.streamed:
+		// Raw Recorder query stream already writes its native JSONL.
 	case r.jsonl != nil:
 		enc := json.NewEncoder(a.out)
 		for _, entry := range r.jsonl {
@@ -329,6 +340,13 @@ func (a *application) run(ctx context.Context, args []string) int {
 }
 
 func main() {
+	if isRecorderAlias(os.Args[0]) {
+		if err := recorder.Run(os.Args[1:], os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, "zashboard-recorder:", err)
+			os.Exit(recorder.ExitCode(err))
+		}
+		return
+	}
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer cancel()
 	a := application{out: os.Stdout, errout: os.Stderr, in: os.Stdin}

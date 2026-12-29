@@ -2,10 +2,10 @@ name: CLI
 
 on:
   pull_request:
-    paths: ['cli/**', '.github/workflows/cli.yml', 'package.json']
+    paths: ['cli/**', 'recorder/**', '.github/workflows/cli.yml', 'package.json']
   push:
     branches: [main]
-    paths: ['cli/**', '.github/workflows/cli.yml', 'package.json']
+    paths: ['cli/**', 'recorder/**', '.github/workflows/cli.yml', 'package.json']
   workflow_dispatch:
 
 permissions:
@@ -50,6 +50,7 @@ jobs:
           if [ "${{ matrix.goos }}" = windows ]; then bin="$bin.exe"; fi
           cli/build.sh "$bin" development
           python cli/test_cli.py "$bin"
+          python recorder/test_agent_cli.py "$bin" --history
       - name: Cross build each target architecture
         run: |
           dir="$(mktemp -d)"

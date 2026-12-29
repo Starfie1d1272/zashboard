@@ -36,6 +36,12 @@ The Full build includes the same no-fonts Lite dashboard resources, compressed o
 
 The Full CLI does not change Controller settings merely by opening a dashboard. Lite release ZIP names and their external-ui update URLs stay unchanged.
 
+## Runtime history and Recorder service
+
+`zashboard history --help` exposes the same Recorder commands and journal. The legacy `zashboard-recorder` executable remains compatible. The unified command uses `--id` and `--config` for Recorder scope; the Controller profile store is independent. With `--json` it wraps the Recorder's native protocol result in the product envelope; `history query --all` emits JSONL samples and, for machine mode, a final summary. History protocol versions remain independent of the product version.
+
+The optional Recorder uses its established per-user desktop supervisor and storage: Linux systemd-user `zashboard-recorder.service`, macOS LaunchAgent `io.zashboard.recorder`, and Windows Task Scheduler `Zashboard Runtime Recorder`. Use `history service install/update/status/start/stop/uninstall`. Install/update reuse the existing installer and canonical executable/config/journal, never a second collector. Uninstall unregisters the owned service and retains the binary and history. NAS/container/procd/system-owned deployments must use their original supervisor. Check collection separately with `history status`; a running service is not proof that collection is healthy.
+
 ## Development feedback
 
 Use `zashboard feedback add --help` to report friction with expected/observed behavior, a blocker and an improvement. For automated use prefer `feedback add --stdin` with an explicit `{"expected":"…","observed":"…","blocker":"…","suggestion":"…","domain":"status","state":"unknown"}` object. Never include raw command arguments, credentials, node/connection details or live configs. Entries retain the build identity, are local only and expire after 30 days (up to 64 entries). `feedback export` produces JSONL with coarse dates and best-effort redaction; review it before sharing. Nothing submits an Issue automatically. `ZASHBOARD_FEEDBACK_HINT=0` disables candidate hints; stable builds never emit them.
