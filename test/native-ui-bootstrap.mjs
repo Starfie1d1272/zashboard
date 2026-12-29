@@ -154,11 +154,33 @@ const readOperationRows = async () =>
       };
     });
   })()`)
+// Use same-document hash navigation for page-lifetime assertions. CDP
+// Page.navigate can reload an already-open URL, which would intentionally
+// discard page-only operation history rather than exercise the Vue route.
+const navigateHash = async (origin, hash) => {
+  const documentId = await page.evaluate(`window.__fixtureDocument ??= crypto.randomUUID()`)
+  assert.equal(
+    await page.evaluate('location.origin'),
+    origin,
+    'Fixture stayed on its selected origin',
+  )
+  await page.evaluate(`location.hash = ${JSON.stringify(hash)}`)
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady(`location.hash === ${JSON.stringify(hash)}`)),
+    null,
+  )
+  assert.equal(
+    await page.evaluate('window.__fixtureDocument'),
+    documentId,
+    'Route navigation must not reload the document',
+  )
+  return documentId
+}
 const selectionGroup = 'Group-003'
 const selectNode = async (origin) => {
   const card = `document.querySelector('[data-group-name="${selectionGroup}"]')`
   const nodes = `[...(${card})?.querySelectorAll('.proxies-scrollable-parent .cursor-pointer') || []]`
-  await page.goto(origin + '/#/proxies')
+  await navigateHash(origin, '#/proxies')
   assert.notEqual(
     await waitFor(() => evaluateWhenReady(`Boolean(${card})`)),
     null,
@@ -184,19 +206,56 @@ const selectNode = async (origin) => {
   return selected
 }
 const historyState = async (origin, temporary, hasEvents) => {
-  await page.goto(origin + '/#/settings?section=proxies&setting=proxies.runtimeHistory')
-  const exportButton = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Export JSONL')`
+  const documentId = await navigateHash(
+    origin,
+    '#/settings?section=proxies&setting=proxies.runtimeHistory',
+  )
+  const retention = temporary ? 'page' : 'persistent'
+  const expectedCopy = temporary
+    ? 'Temporary CLI connection: selections'
+    : 'Records selections made in this browser'
+  const observe = async () =>
+    await page.evaluate(`(() => {
+    const section = document.querySelector('section[data-operation-history]');
+    const button = [...(section?.querySelectorAll('button') || [])].find(b => b.textContent.trim() === 'Export JSONL');
+    const count = section?.getAttribute('data-operation-history-count');
+    return {
+      section: !!section,
+      retention: section?.getAttribute('data-operation-history') ?? null,
+      busy: section?.getAttribute('aria-busy') ?? null,
+      count: count === null || count === undefined ? null : Number(count),
+      exportPresent: !!button,
+      exportDisabled: button?.disabled ?? null,
+      copy: section?.textContent.replace(/\\s+/g, ' ').includes(${JSON.stringify(expectedCopy)}) ?? false,
+      enabled: section?.querySelector('input[type=checkbox]')?.checked ?? null,
+      hasError: !!section?.querySelector('[role=alert]'),
+      sameDocument: window.__fixtureDocument === ${JSON.stringify(documentId)},
+    };
+  })()`)
+  let actual
+  const ready = await waitFor(async () => {
+    try {
+      actual = await observe()
+    } catch {
+      return false
+    }
+    return (
+      actual.section &&
+      actual.retention === retention &&
+      actual.busy === 'false' &&
+      (hasEvents ? actual.count > 0 : actual.count === 0) &&
+      actual.exportPresent &&
+      actual.exportDisabled === !hasEvents &&
+      actual.copy &&
+      actual.enabled &&
+      !actual.hasError &&
+      actual.sameDocument
+    )
+  })
   assert.notEqual(
-    await waitFor(() =>
-      evaluateWhenReady(`(() => {
-    const button = ${exportButton};
-    const refresh = [...(button?.closest('.space-y-3.w-full')?.querySelectorAll('button') || [])].find(b => b.textContent.trim() === 'Refresh');
-    return !!button && !!refresh && !refresh.disabled && button.disabled === ${String(!hasEvents)}
-      && document.body.innerText.includes(${JSON.stringify(temporary ? 'Temporary CLI connection: selections' : 'Records selections made in this browser')});
-  })()`),
-    ),
+    ready,
     null,
-    'Expected browser-history retention and export state',
+    `Expected browser-history retention/export state (${retention}, events=${hasEvents}); observed ${JSON.stringify(actual)}`,
   )
 }
 const assertRecorderSecretsAbsent = async (tokens) => {

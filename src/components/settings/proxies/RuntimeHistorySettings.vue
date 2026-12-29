@@ -1,5 +1,11 @@
 <template>
-  <div class="w-full space-y-3">
+  <section
+    class="w-full space-y-3"
+    :aria-label="$t('proxyOperationHistory')"
+    :aria-busy="busy"
+    :data-operation-history="proxyOperationHistoryTemporary ? 'page' : 'persistent'"
+    :data-operation-history-count="bindingEvents.length"
+  >
     <label class="flex cursor-pointer items-center justify-between gap-2">
       <span class="font-medium">{{ $t('proxyOperationHistoryEnable') }}</span>
       <input
@@ -89,7 +95,7 @@
     >
       {{ $t('runtimeRecorderManaged') }}
     </p>
-  </div>
+  </section>
 </template>
 <script setup lang="ts">
 import { showConfirmDialog } from '@/helper/confirm-dialog'
