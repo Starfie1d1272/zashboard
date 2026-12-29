@@ -109,12 +109,20 @@ func reserveRequestPorts() (net.Listener, net.Listener, error) {
 	return a, b, nil
 }
 func (c *localRequestCore) close() error {
-	if c.release != nil {
-		c.release()
-		c.release = nil
-	}
 	if c.control != nil {
 		c.control.http.CloseIdleConnections()
+	}
+	if c.release != nil {
+		// Closing the private Windows Job Object already terminates the child.
+		// Do not race an additional TerminateProcess against that termination.
+		c.release()
+		c.release = nil
+		select {
+		case <-c.done:
+			return nil
+		case <-time.After(5 * time.Second):
+			return errors.New("isolated job did not exit")
+		}
 	}
 	select {
 	case <-c.done:
