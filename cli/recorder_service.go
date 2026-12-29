@@ -43,6 +43,13 @@ func (a *application) recorderServiceCommand(ctx context.Context, args []string)
 	if a.profileID != "" {
 		return invalid(op, "Recorder service lifecycle is local; do not pass a Controller profile")
 	}
+	if args[0] != "status" {
+		lock, e := recorderServiceWriteLock()
+		if e != nil {
+			return failed(op, "", e)
+		}
+		defer lock.Close()
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.timeout)
 	defer cancel()
 	var state recorderServiceState
