@@ -20,6 +20,18 @@ type connectionFilter struct {
 
 func parseConnectionFilter(args []string) (connectionFilter, *commandError) {
 	var f connectionFilter
+	seen := map[string]bool{}
+	for i := 0; i < len(args); i++ {
+		key, _, inline := strings.Cut(args[i], "=")
+		key = strings.TrimLeft(key, "-")
+		if seen[key] {
+			return f, usage("Connection filter options must not be repeated")
+		}
+		seen[key] = true
+		if !inline {
+			i++
+		}
+	}
 	fs := commandFlags("connections")
 	fs.StringVar(&f.host, "host", "", "literal case-insensitive host substring")
 	fs.StringVar(&f.sniffHost, "sniff-host", "", "literal case-insensitive sniffed host substring")

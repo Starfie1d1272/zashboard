@@ -90,7 +90,7 @@ func TestConnectionsFilterLiteralRegexAndNoWritesOnInvalidOrEmpty(t *testing.T) 
 	})
 	for _, args := range [][]string{
 		{"close", "--host", ""}, {"close", "--source-ip", "garbage"}, {"close", "--regex", "("},
-		{"close", "old-a", "old-a"}, {"close", "old-a", "--all"}, {"close", "--all", "--chain", "Group A"},
+		{"close", "--host", "first", "--host", "other"}, {"close", "old-a", "old-a"}, {"close", "old-a", "--all"}, {"close", "--all", "--chain", "Group A"},
 	} {
 		if r := a.connectionsCommand(ctx, args); r.State != "failed" {
 			t.Errorf("invalid input accepted: %v", args)

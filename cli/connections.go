@@ -9,7 +9,7 @@ import (
 	"strings"
 )
 
-const connectionsHelp = "zashboard connections list [FILTERS]\nzashboard connections watch [--duration 10s] [--limit 10] [--interval 1s]\nzashboard connections close ID [ID ...] | --all | FILTERS\nzashboard connections penalize ID\n\nFilters: --host TEXT --sniff-host TEXT --source-ip IP --destination-ip IP --process TEXT --rule TEXT --chain EXACT_NAME --match TEXT --regex PATTERN. All specified filters must match; TEXT is a literal case-insensitive substring, IP and chain exact. --regex is explicit Go RE2 (case-sensitive unless (?i)). Filtered close uses a fixed current snapshot, never the global close endpoint.\n\nSmart penalize requests a penalty and disconnects the named active Smart connection. The penalty’s learned effect is not verified."
+const connectionsHelp = "zashboard connections list [FILTERS]\nzashboard connections watch [--duration 10s] [--limit 10] [--interval 1s]\nzashboard connections close ID [ID ...] | --all | FILTERS\nzashboard connections penalize ID\n\nFilters: --host TEXT --sniff-host TEXT --source-ip IP --destination-ip IP --process TEXT --rule TEXT --chain EXACT_NAME --match TEXT --regex PATTERN. All specified filters must match; TEXT is a literal case-insensitive substring, IP and chain exact. --regex is explicit Go RE2 (case-sensitive unless (?i)). Filtered lists report matchedTargets and totalActiveConnections; byte totals still refer to the Controller. Filtered close uses a fixed current snapshot, never the global close endpoint.\n\nSmart penalize requests a penalty and disconnects the named active Smart connection. The penalty’s learned effect is not verified."
 
 var connectionID = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 
