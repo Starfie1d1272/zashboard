@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"golang.org/x/sys/windows"
@@ -51,5 +52,11 @@ func TestWindowsStateRejectsForeignACL(t *testing.T) {
 	}
 	if s.read(name, &v) == nil {
 		t.Fatal("shared ACL accepted")
+	}
+	if err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	if stateDirectory(strings.ToUpper(dir), false) == nil {
+		t.Fatal("shared ACL on state directory accepted for a differently cased path")
 	}
 }

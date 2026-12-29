@@ -64,8 +64,8 @@ func safeWindowsState(path string, user *windows.SID, private bool) bool {
 				windows.DELETE | windows.WRITE_DAC | windows.WRITE_OWNER |
 				windows.FILE_WRITE_DATA | windows.FILE_APPEND_DATA |
 				windows.FILE_WRITE_EA | windows.FILE_WRITE_ATTRIBUTES | 0x0040 // FILE_DELETE_CHILD
-			if !trustedPrincipal(sid, user) && (private ||
-				(ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&changingRights != 0)) {
+			if !sid.IsValid() || (!trustedPrincipal(sid, user) && (private ||
+				(ace.Header.AceFlags&windows.INHERIT_ONLY_ACE == 0 && ace.Mask&changingRights != 0))) {
 				return false
 			}
 		default:
@@ -115,7 +115,8 @@ func stateDirectory(path string, create bool) error {
 		return errors.New("Windows LocalAppData owner or outer permissions are unsafe")
 	}
 	dir := home
-	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+	parts := strings.Split(rel, string(filepath.Separator))
+	for i, part := range parts {
 		dir = filepath.Join(dir, part)
 		info, err := os.Lstat(dir)
 		if create && errors.Is(err, os.ErrNotExist) {
@@ -127,7 +128,7 @@ func stateDirectory(path string, create bool) error {
 		if err != nil {
 			return err
 		}
-		if !info.IsDir() || !safeWindowsState(dir, user, dir == path) {
+		if !info.IsDir() || !safeWindowsState(dir, user, i == len(parts)-1) {
 			return errors.New("Windows CLI state path is not private")
 		}
 	}
