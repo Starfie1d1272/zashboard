@@ -47,7 +47,7 @@ func feedbackText(s string) string {
 	return strings.TrimSpace(s)
 }
 func (i *feedbackInput) sanitize() *commandError {
-	if i.Domain != "" && !oneOf(i.Domain, "profile", "status", "capabilities", "groups", "nodes", "test", "providers", "connections", "rules", "config", "logs", "traffic", "memory", "dns", "cache", "geo", "core", "smart", "history", "ui", "feedback", "other") {
+	if i.Domain != "" && !oneOf(i.Domain, "profile", "status", "capabilities", "groups", "nodes", "test", "providers", "connections", "rules", "config", "logs", "traffic", "memory", "dns", "cache", "geo", "core", "smart", "history", "ui", "network", "feedback", "other") {
 		return usage("Unknown feedback domain; use other for uncatalogued domains")
 	}
 	if i.State != "" && !oneOf(i.State, "verified", "failed", "unsupported", "unknown", "accepted", "partial") {

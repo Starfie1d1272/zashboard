@@ -14,7 +14,7 @@ cli/build.sh /tmp/zashboard development
 /tmp/zashboard --profile local --json capabilities
 ~~~
 
-Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The client does not follow redirects or send requests through environment proxies.
+Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The Controller client does not follow redirects or send Controller requests through environment proxies. Explicit public network diagnostics and release lookup use the host route and environment proxy settings; they never receive the Controller credential.
 
 Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the actual OS account's LocalAppData. The directory must be private, and ancestors must not grant untrusted principals the ability to modify or replace the path. A private leaf beneath a shared Temp directory is insufficient. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
 
@@ -27,7 +27,7 @@ zashboard --json profile list
 
 ## Output contract
 
-`--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. JSON and JSONL are UTF-8. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities use Controller scope and version-and-root-only discovery; read/write/probe domain states not actually probed remain unknown.
+`--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. JSON and JSONL are UTF-8. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown or partial diagnostics (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities use Controller scope and version-and-root-only discovery; read/write/probe domain states not actually probed remain unknown.
 
 On Windows, a shell using a legacy console code page may misdecode Unicode names before JSON parsing. In PowerShell 7+, capture UTF-8 explicitly (without changing global locale or terminal settings):
 
@@ -46,6 +46,14 @@ $p.WaitForExit()
 ## Controller commands
 
 `zashboard --help` lists the command domains; each domain has detailed help. Use a named profile explicitly for operations that can alter network settings. See [policy groups, probes and providers](proxy-operations.md). Other domains include `rules`, `connections`, `traffic`, `memory`, `logs`, `config`, `dns`, `cache`, `geo`, `core`, `ui`, and `smart`. The core lifecycle applies only to explicitly declared standalone Controller ownership; do not use it to operate package-managed or embedded deployments. Do not retry an uncertain mutation until you have inspected current state.
+
+## Explicit host diagnostics and update checks
+
+- `network ip` requests the same two default public IP services as the dashboard (ipip.net and ip.sb). Select up to two distinct services by name, including ipwho.is and ipapi.is. The reported IPs describe each service's observed connection; two services may report different IPs because of host routing, VPNs or proxies. The comparison is unknown if only one result is obtained.
+- `network latency [baidu|cloudflare|github|youtube ...]` requests the same HTTP favicon targets as the dashboard, at most four in parallel. A successful result measures small HTTP response completion, not ICMP, browser image decoding, throughput or an individual proxy node. HTTP errors and timeouts remain separate results, and partial reports retain their successful rows.
+- These operations reach public services only on explicit invocation. They use the CLI host's normal network route and Go environment proxy configuration; they do not discover desktop PAC or remote Controller traffic. They do not select a Controller profile, follow redirects, download large files, schedule background probes or update any configuration.
+- `core check-update` reads the selected Controller's version and then the official release endpoint for Stable, Alpha or Smart Alpha. Stable compares numeric release versions; Alpha compares reported hash prefixes with the single published build in release assets. A different Alpha hash indicates a different available branch build, not proven chronological ordering. Unknown builds, ambiguous assets or unavailable release metadata are explicitly unknown.
+- `ui check-update [--current VERSION]` compares the local Zashboard build version or an explicitly supplied external UI version with the official latest Zashboard release. It cannot infer the selected Controller's externally deployed UI version. Both check commands are read-only and never trigger any upgrade or restart.
 
 ## Full UI
 

@@ -18,7 +18,7 @@ import (
 	"time"
 )
 
-const uiHelp = controllerUIHelp + "\n" + uiSettingsHelp + "\n" + `zashboard [--profile ID] ui serve [--port 0]
+const uiHelp = uiUpdateCheckHelp + "\n" + controllerUIHelp + "\n" + uiSettingsHelp + "\n" + `zashboard [--profile ID] ui serve [--port 0]
 zashboard ui export NEW_DIRECTORY
 
 Serve the embedded same-version dashboard on loopback until stopped, or export it to a new directory. These commands do not update/restart the Controller. With an explicit HTTP(S) profile, the URL includes a short-lived, one-use bootstrap nonce; the Controller credential stays in memory and never appears in a URL. Browser reload can resume the same running server session for up to 8h.
@@ -43,6 +43,9 @@ func embeddedUI() (*zip.Reader, *commandError) {
 func (a *application) uiCommand(ctx context.Context, args []string) result {
 	if len(args) == 0 {
 		return invalid("ui", uiHelp)
+	}
+	if args[0] == "check-update" {
+		return a.uiCheckUpdate(ctx, args[1:])
 	}
 	if args[0] == "settings" {
 		return a.uiSettingsCommand(ctx, args[1:])
