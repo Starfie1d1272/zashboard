@@ -113,19 +113,29 @@ func TestGroupProbeNeverCallsAnUnverifiedBuild(t *testing.T) {
 	if r := a.testCommand(ctx, args); r.State != "unsupported" {
 		t.Fatalf("unsafe build was not rejected: %+v", r)
 	}
+	for _, v := range []string{"alpha-399800d", "alpha-smart-15d3fbb", "alpha-399800c"} {
+		mu.Lock()
+		version = v
+		mu.Unlock()
+		r := a.testCommand(ctx, args)
+		if v == "alpha-399800d" {
+			if r.State != "unsupported" {
+				t.Fatalf("unverified neighboring Alpha build was not rejected: %+v", r)
+			}
+			continue
+		}
+		if r.State != "verified" {
+			t.Fatalf("verified build %s did not report its samples: %+v", v, r)
+		}
+		samples := r.Data.(map[string]any)["samples"].(map[string]probeReading)
+		if samples["online"].DelayMS != 8 || samples["offline"].State != "failed" || samples["missing"].State != "unknown" {
+			t.Fatalf("could not distinguish success, failure and absent samples: %+v", samples)
+		}
+	}
 	mu.Lock()
-	if probes != 0 {
-		t.Errorf("unverified version triggered %d probes", probes)
-	}
-	version = "alpha-smart-15d3fbb"
-	mu.Unlock()
-	r := a.testCommand(ctx, args)
-	if r.State != "verified" {
-		t.Fatalf("verified pinned build did not report its samples: %+v", r)
-	}
-	samples := r.Data.(map[string]any)["samples"].(map[string]probeReading)
-	if samples["online"].DelayMS != 8 || samples["offline"].State != "failed" || samples["missing"].State != "unknown" {
-		t.Fatalf("could not distinguish success, failure and absent samples: %+v", samples)
+	defer mu.Unlock()
+	if probes != 2 {
+		t.Errorf("expected exactly two verified-build probes, got %d", probes)
 	}
 }
 
@@ -229,5 +239,30 @@ func TestProxyMutationsServerErrorLeavesOutcomeUnknown(t *testing.T) {
 	defer mu.Unlock()
 	if selectWrites != 1 || unpinWrites != 1 || providerWrites != 1 || fixed != "" || providerCount != 3 {
 		t.Fatalf("unexpected final state or duplicate writes: %d %d %d, fixed=%q, providerCount=%d", selectWrites, unpinWrites, providerWrites, fixed, providerCount)
+	}
+}
+
+func TestProviderListingClassifiesWithoutFiltering(t *testing.T) {
+	a := proxyFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/providers/proxies" {
+			t.Errorf("unexpected inventory request: %s %s", r.Method, r.URL.Path)
+			w.WriteHeader(500)
+			return
+		}
+		fixtureReply(w, map[string]any{"providers": map[string]any{
+			"Auto":   map[string]any{"name": "Auto", "type": "Proxy", "vehicleType": "Compatible", "proxies": []any{}},
+			"Local":  map[string]any{"name": "Local", "type": "Proxy", "vehicleType": "File", "proxies": []any{}},
+			"Future": map[string]any{"name": "Future", "type": "Proxy", "vehicleType": "Unrecognized", "proxies": []any{}},
+		}})
+	})
+	r := a.providersCommand(context.Background(), []string{"proxies", "list"})
+	if r.State != "verified" {
+		t.Fatalf("provider listing failed: %+v", r)
+	}
+	providers := r.Data.(map[string]any)["providers"].([]providerView)
+	if len(providers) != 3 || providers[0].Name != "Auto" || providers[0].Source != "virtual" ||
+		providers[1].Name != "Future" || providers[1].Source != "unknown" ||
+		providers[2].Name != "Local" || providers[2].Source != "configured" {
+		t.Fatalf("provider entries were lost or misclassified: %+v", providers)
 	}
 }

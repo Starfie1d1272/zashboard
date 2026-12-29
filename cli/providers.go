@@ -40,6 +40,7 @@ type providerView struct {
 	Name        string          `json:"name"`
 	Type        string          `json:"type,omitempty"`
 	VehicleType string          `json:"vehicleType,omitempty"`
+	Source      string          `json:"source"`
 	UpdatedAt   *time.Time      `json:"updatedAt,omitempty"`
 	RuleCount   *int            `json:"ruleCount,omitempty"`
 	MemberCount *int            `json:"memberCount,omitempty"`
@@ -50,7 +51,13 @@ type providerView struct {
 
 func (p providerResource) view(kind string, detail bool) providerView {
 	v := providerView{Name: p.Name, Type: p.Type, VehicleType: p.VehicleType, UpdatedAt: p.UpdatedAt,
-		RuleCount: p.RuleCount, Behavior: p.Behavior, Format: p.Format}
+		RuleCount: p.RuleCount, Behavior: p.Behavior, Format: p.Format, Source: "unknown"}
+	switch p.VehicleType {
+	case "Compatible":
+		v.Source = "virtual"
+	case "File", "HTTP", "Inline":
+		v.Source = "configured"
+	}
 	if kind == "proxies" && p.Proxies != nil {
 		count := len(p.Proxies)
 		v.MemberCount = &count
@@ -139,7 +146,7 @@ func (a *application) providersCommand(ctx context.Context, args []string) resul
 		slices.SortFunc(values, func(a, b providerView) int { return strings.Compare(a.Name, b.Name) })
 		lines := []string{fmt.Sprintf("%d %s providers", len(values), kind)}
 		for _, item := range values {
-			lines = append(lines, fmt.Sprintf("%q (%s)", item.Name, item.VehicleType))
+			lines = append(lines, fmt.Sprintf("%q (%s, %s)", item.Name, item.VehicleType, item.Source))
 		}
 		return verified(op, p.ID, map[string]any{"providers": values}, strings.Join(lines, "\n"))
 	case "show":
@@ -155,11 +162,12 @@ func (a *application) providersCommand(ctx context.Context, args []string) resul
 		if e != nil {
 			return failed(op, p.ID, e)
 		}
-		lines := []string{fmt.Sprintf("%q (%s)", name, item.VehicleType)}
+		view := item.view(kind, true)
+		lines := []string{fmt.Sprintf("%q (%s, %s)", name, item.VehicleType, view.Source)}
 		for _, node := range item.Proxies {
 			lines = append(lines, fmt.Sprintf("%q (%s)", node.Name, node.Type))
 		}
-		return verified(op, p.ID, item.view(kind, true), strings.Join(lines, "\n"))
+		return verified(op, p.ID, view, strings.Join(lines, "\n"))
 	default:
 		return updateProvider(ctx, c, op, p.ID, kind, args[2])
 	}

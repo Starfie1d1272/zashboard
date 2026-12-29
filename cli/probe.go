@@ -162,7 +162,7 @@ func runGroupProbe(ctx context.Context, c *controllerClient, op, id, name string
 	}
 	// These pinned baselines are known to honor keep-fixed=true; the Controller has
 	// no safe runtime negotiation for the flag. An unverified fork must not probe.
-	if !version.Meta || !oneOf(version.Version, "v1.19.36", "1.19.36", "alpha-e0859c4", "alpha-e0859c46", "alpha-smart-15d3fbb", "alpha-smart-15d3fbb6") {
+	if !version.Meta || !oneOf(version.Version, "v1.19.36", "1.19.36", "alpha-e0859c4", "alpha-e0859c46", "alpha-399800c", "alpha-smart-15d3fbb", "alpha-smart-15d3fbb6") {
 		return failed(op, id, unsupported("This Controller build is not verified to preserve fixed members during group tests; use test node on a named member"))
 	}
 	params.Set("keep-fixed", "true")
