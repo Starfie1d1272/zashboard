@@ -56,7 +56,57 @@ func TestWindowsStateRejectsForeignACL(t *testing.T) {
 	if err = windows.SetNamedSecurityInfo(dir, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
 		t.Fatal(err)
 	}
-	if stateDirectory(strings.ToUpper(dir), false) == nil {
+	if err = stateDirectory(strings.ToUpper(dir), false); err == nil {
 		t.Fatal("shared ACL on state directory accepted for a differently cased path")
+	} else if e := stateReadError(err); e.Code != "invalid_local_state" || !strings.Contains(e.Message, "not private") {
+		t.Fatalf("private leaf diagnostic: %+v", e)
+	}
+}
+
+// Even a private leaf cannot make an untrusted writable ancestor safe.
+func TestWindowsStateReportsUnsafeAncestor(t *testing.T) {
+	home, err := stateHome()
+	if err != nil {
+		t.Fatal(err)
+	}
+	own, err := currentSID()
+	if err != nil {
+		t.Fatal(err)
+	}
+	parent := filepath.Join(home, fmt.Sprintf("zashboard-cli-ancestor-test-%d", os.Getpid()))
+	leaf := filepath.Join(parent, "private")
+	if err = stateDirectory(leaf, true); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.RemoveAll(parent) })
+	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + own.String() + ")(A;;FW;;;WD)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dacl, _, err := sd.DACL()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = windows.SetNamedSecurityInfo(parent, windows.SE_FILE_OBJECT, windows.DACL_SECURITY_INFORMATION|windows.PROTECTED_DACL_SECURITY_INFORMATION, nil, nil, dacl, nil); err != nil {
+		t.Fatal(err)
+	}
+	var data map[string]bool
+	s := store{leaf}
+	err = s.read("sample.json", &data)
+	if err == nil {
+		t.Fatal("private leaf below writable ancestor accepted")
+	}
+	if e := stateReadError(err); e.Code != "invalid_local_state" || !strings.Contains(e.Message, "ancestor") || strings.Contains(e.Message, parent) {
+		t.Fatalf("unsafe ancestor read diagnostic: %+v", e)
+	}
+	e := s.mutate("sample.json", &data, func() *commandError {
+		t.Fatal("unsafe ancestor mutation was attempted")
+		return nil
+	})
+	if e == nil || e.Code != "state_unavailable" || !strings.Contains(e.Message, "ancestor") || strings.Contains(e.Message, parent) {
+		t.Fatalf("unsafe ancestor write diagnostic: %+v", e)
+	}
+	if _, err = os.Stat(filepath.Join(leaf, "sample.json")); !os.IsNotExist(err) {
+		t.Fatalf("state file written under unsafe ancestor: %v", err)
 	}
 }

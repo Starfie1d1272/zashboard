@@ -100,8 +100,8 @@ func (a *application) feedbackCommand(args []string) result {
 		if len(args) != 1 {
 			return invalid(op, "Use --json for structured output")
 		}
-		if s.read(feedbackFile, &data) != nil {
-			return failed(op, "", stateReadError())
+		if err := s.read(feedbackFile, &data); err != nil {
+			return failed(op, "", stateReadError(err))
 		}
 		if e = data.prune(now); e != nil {
 			return failed(op, "", e)

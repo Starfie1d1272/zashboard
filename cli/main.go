@@ -177,7 +177,8 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   version                               Print product version and build identity
 
 Select a target with --profile ID or profile use ID. No target is selected automatically.
-ZASHBOARD_CONFIG_DIR selects an isolated private state directory; on Windows use a path under LocalAppData.
+ZASHBOARD_CONFIG_DIR selects isolated private state. On Windows choose a new direct LocalAppData child, not shared Temp.
+Machine JSON is UTF-8; explicitly decode as UTF-8 in Windows shells with a different code page.
 ZASHBOARD_FEEDBACK_HINT=0 hides development hints.
 Use zashboard COMMAND --help for arguments.`
 
@@ -196,9 +197,11 @@ zashboard profile remove ID
 zashboard profile use ID
 
 An authenticated non-loopback HTTP Controller requires HTTPS. --token-env takes a variable name, not the token.
-Use ZASHBOARD_CONFIG_DIR for an isolated private profile store (under LocalAppData on Windows).`,
+Use ZASHBOARD_CONFIG_DIR for isolated private profiles. Windows PowerShell example:
+  $env:ZASHBOARD_CONFIG_DIR = Join-Path $env:LOCALAPPDATA ("zashboard-task-" + [guid]::NewGuid())
+The CLI creates this private directory; writable ancestors are also checked. Avoid shared Temp.`,
 	"status":       "zashboard --profile ID [--json] status\nRead the Controller, not Internet reachability through its proxies.",
-	"capabilities": "zashboard --profile ID [--json] capabilities\nDiscover runtime support using read-only requests. Unprobed features remain unknown.",
+	"capabilities": "zashboard --profile ID [--json] capabilities\nReports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",
 	"feedback": `zashboard feedback add --expected TEXT --observed TEXT [--blocker TEXT] [--suggestion TEXT] [--domain DOMAIN] [--state STATE]
 zashboard feedback add --stdin
 zashboard feedback list [--json]
