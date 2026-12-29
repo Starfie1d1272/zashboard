@@ -104,3 +104,39 @@ func TestAgentOfflineVerifyAndMigrationPreflight(t *testing.T) {
 		t.Fatal("allowed offline verification with active lock")
 	}
 }
+
+func TestAgentBudgetAndPendingGrantUseSharedLocks(t *testing.T) {
+	path, c := fixtureAdminConfig(t)
+	dir := filepath.Join(filepath.Dir(path), "history")
+	if e := os.MkdirAll(dir, 0700); e != nil {
+		t.Fatal(e)
+	}
+	lock, e := lockJournal(filepath.Join(dir, "fixture.lock"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	var out bytes.Buffer
+	args := []string{"set", "--config", path, "--budget", "65536"}
+	e = configCommand(args, &out)
+	lock.Close()
+	if e == nil {
+		t.Fatal("budget lowered underneath active writer")
+	}
+	got, _ := readConfig(path)
+	if got.Budget != c.Budget {
+		t.Fatal("budget changed despite locked writer")
+	}
+	out.Reset()
+	if e = configCommand(args, &out); e != nil {
+		t.Fatal(e)
+	}
+	if e = os.WriteFile(grantPath(path, "fixture"), []byte("pending"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if e = configCommand([]string{"revoke", "--config", path, "--id", "fixture", "--origin", "https://fixture.example"}, &out); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = os.Stat(grantPath(path, "fixture")); !os.IsNotExist(e) {
+		t.Fatal("pending grant survived revocation")
+	}
+}

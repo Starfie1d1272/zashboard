@@ -112,7 +112,7 @@ Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collect
 	}
 	var c Config
 	var e error
-	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && args[0] != "query" {
+	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && args[0] != "query" && args[0] != "serve" {
 		c, e = readConfig(*p)
 		if e != nil {
 			return e
@@ -232,7 +232,7 @@ Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collect
 	case "pair-status":
 		return pairStatus(*p, *id, *requestID, *wait, out)
 	case "serve":
-		return serve(*p, c)
+		return serve(*p)
 	case "export-legacy":
 		b, e := backend(c, *id)
 		if e != nil {
@@ -299,7 +299,20 @@ func buildMetadata() Data {
 	}
 	return d
 }
-func serve(path string, c Config) error {
+func serve(path string) error {
+	guard, e := configLock(path)
+	if e != nil {
+		return errors.New("configuration is busy")
+	}
+	defer func() {
+		if guard != nil {
+			guard.Close()
+		}
+	}()
+	c, e := readConfig(path)
+	if e != nil {
+		return e
+	}
 	listener, e := net.Listen("tcp", c.Listen)
 	if e != nil {
 		return e
@@ -329,6 +342,8 @@ func serve(path string, c Config) error {
 		m[b.ID] = h
 		cleanupJournalTemps(dir, b.ID)
 	}
+	guard.Close()
+	guard = nil
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var wg sync.WaitGroup

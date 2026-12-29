@@ -19,6 +19,21 @@ BIN
 cat > "$tmp/fake/systemctl" <<'SYSTEM'
 #!/bin/sh
 printf '%s\n' "$*" >> "$SERVICE_LOG"
+state="$HOME/service-active";enabled="$HOME/service-enabled"
+case "$2" in
+ show)
+  case "$5" in
+   FragmentPath) printf '%s\n' "$HOME/.config/systemd/user/zashboard-recorder.service";;
+   ExecStart) printf '{ path=%s ; argv[]=%s serve --config %s ; ignore_errors=no ; }\n' "$HOME/.local/bin/zashboard-recorder" "$HOME/.local/bin/zashboard-recorder" "$XDG_CONFIG_HOME/zashboard-recorder/config.json";;
+   User) printf '\n';;
+  esac;;
+ is-active) test -e "$state";;
+ is-enabled) test -e "$enabled";;
+ start) if [ -e "$HOME/fail-start-once" ];then rm "$HOME/fail-start-once";exit 1;fi;touch "$state";;
+ stop) rm -f "$state";;
+ enable) touch "$enabled";;
+ disable) rm -f "$enabled";;
+esac
 SYSTEM
 chmod +x "$tmp/package/zashboard-recorder" "$tmp/fake/systemctl"
 # Force the Linux fixture on macOS too.
@@ -41,4 +56,16 @@ cmp "$service" "$tmp/original-service"
 cmp "$XDG_CONFIG_HOME/zashboard-recorder/config.json" "$tmp/original-config"
 grep -q 'stop zashboard-recorder.service' "$SERVICE_LOG"
 grep -q 'start zashboard-recorder.service' "$SERVICE_LOG"
-printf 'POSIX noninteractive/update fixture passed\n'
+# Actual replacement followed by failed supervisor start must restore the
+# old bytes and its original enabled/running state, without extra archives.
+cp "$HOME/.local/bin/zashboard-recorder" "$tmp/old-binary"
+printf '\n# new candidate\n' >> "$tmp/package/zashboard-recorder"
+newsha=$(sha256sum "$tmp/package/zashboard-recorder");newsha=${newsha%% *}
+touch "$HOME/fail-start-once"
+if sh "$tmp/package/install.sh" --update --sha256 "$newsha";then echo 'failed upgrade incorrectly accepted' >&2;exit 1;fi
+cmp "$HOME/.local/bin/zashboard-recorder" "$tmp/old-binary"
+cmp "$service" "$tmp/original-service"
+test -e "$HOME/service-active"
+test -e "$HOME/service-enabled"
+test -z "$(find "$HOME/.local/bin" -name '*.rollback.*' -print)"
+printf 'POSIX noninteractive/update and failed-start rollback fixture passed\n'

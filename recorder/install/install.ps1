@@ -25,6 +25,19 @@ if ($Update -and (!(Test-Path -LiteralPath $binary) -or !(Test-Path -LiteralPath
 $oldTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($Update -and !$oldTask) { throw 'Existing per-user Recorder task not found.' }
 if ($oldTask -and $oldTask.State -eq 'Disabled') { throw 'Existing Recorder task is disabled. Enable it explicitly before installing an active service.' }
+if ($oldTask) {
+  $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+  try {
+    $taskOwner = if ($oldTask.Principal.UserId -match '^S-1-') {
+      [System.Security.Principal.SecurityIdentifier]::new($oldTask.Principal.UserId)
+    } else {
+      [System.Security.Principal.NTAccount]::new($oldTask.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
+    }
+  } catch { throw 'Existing task principal cannot be verified.' }
+  if ($taskOwner.Value -ne $owner.User.Value -or $oldTask.Principal.LogonType -ne 'Interactive' -or $oldTask.Principal.RunLevel -ne 'Limited') {
+    throw 'Existing task principal is not the expected per-user limited interactive owner.'
+  }
+}
 if ($oldTask -and ($oldTask.Actions.Count -ne 1 -or $oldTask.Actions[0].Execute -ne $binary -or $oldTask.Actions[0].Arguments -ne ('serve --config "' + $config + '"'))) {
   throw 'Existing task does not belong to this installer.'
 }
@@ -54,37 +67,84 @@ try {
   Remove-Item Env:ZASHBOARD_SETUP_SECRET -ErrorAction SilentlyContinue
 }
 New-Item -ItemType Directory -Force -Path (Split-Path $binary) | Out-Null
-# Stage before stopping only this process. An existing task is never
-# re-registered: preserve its repetition/restart guard and owner settings.
+# Replace the binary transactionally, never re-register an existing task.
+function Get-JournalSignature {
+  $dir = Join-Path (Split-Path $config) 'history'
+  if (!(Test-Path -LiteralPath $dir)) { return '' }
+  $entries = @(Get-ChildItem -LiteralPath $dir -Filter *.journal -File | Sort-Object Name)
+  $parts = foreach ($file in $entries) {
+    $stream = [IO.File]::Open($file.FullName, 'Open', 'Read', 'ReadWrite')
+    try {
+      $header = New-Object byte[] 6
+      [void]$stream.Read($header, 0, 6)
+      $file.Name + ':' + [BitConverter]::ToString($header)
+    } finally { $stream.Dispose() }
+  }
+  return ($parts -join ';')
+}
+$oldSignature = Get-JournalSignature
+$wasRunning = $oldTask -and $oldTask.State -eq 'Running'
 $staged = "$binary.new"
+$previous = "$binary.rollback.$([guid]::NewGuid())"
+$installed = $false
+$disabled = $false
+$completed = $false
 Copy-Item -LiteralPath $candidate -Destination $staged -Force
-$restoreTask = $false
+if (Test-Path -LiteralPath $binary) { Copy-Item -LiteralPath $binary -Destination $previous }
 try {
   if ($oldTask) {
     Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
-    $restoreTask = $true
+    $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
   }
-  if (Test-Path -LiteralPath $binary) { [System.IO.File]::Replace($staged, $binary, [NullString]::Value) }
+  if (Test-Path -LiteralPath $binary) { [IO.File]::Replace($staged, $binary, [NullString]::Value) }
   else { Move-Item -LiteralPath $staged -Destination $binary }
+  $installed = $true
+  if ($disabled) {
+    Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    $disabled = $false
+  }
+  if (!$oldTask) {
+    $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+    $action = New-ScheduledTaskAction -Execute $binary -Argument ('serve --config "' + $config + '"')
+    $logon = New-ScheduledTaskTrigger -AtLogOn -User $account
+    $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+    $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
+    Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger @($logon,$repeat) -Principal $principal -Settings $settings | Out-Null
+  }
+  Start-ScheduledTask -TaskName $taskName -TaskPath '\'
+  for ($i = 0; $i -lt 15; $i++) {
+    $result = & $binary status --config $config 2>$null
+    if ($LASTEXITCODE -eq 0) { $completed = $true; $result; exit 0 }
+    Start-Sleep -Seconds 4
+  }
+  $result = & $binary status --config $config 2>$null
+  if ($LASTEXITCODE -eq 0) { $completed = $true; $result; exit 0 }
+  # A healthy Recorder process with unreachable Controllers is not a broken upgrade.
+  try { $operational = ($result | ConvertFrom-Json).operational } catch { $operational = $false }
+  if ($operational -eq $true) { $completed = $true; $result; exit 3 }
+  throw 'Recorder failed to start or persist observations.'
+} catch {
+  if ($oldTask -and (Test-Path -LiteralPath $previous)) {
+    Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    $disabled = $true
+    Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+    if ($installed) { [IO.File]::Replace($previous, $binary, [NullString]::Value); $installed = $false }
+    if ((Get-JournalSignature) -ne $oldSignature) {
+      # Do not re-enable the old task's repeat trigger on a changed format.
+      $disabled = $false
+      Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
+    } else {
+      Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+      $disabled = $false
+      if ($wasRunning) { Start-ScheduledTask -TaskName $taskName -TaskPath '\' }
+    }
+  }
+  throw
 } finally {
   Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue
-  if ($restoreTask) { Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null }
+  if (!$installed -or $completed) { Remove-Item -LiteralPath $previous -ErrorAction SilentlyContinue }
+  elseif (Test-Path -LiteralPath $previous) { Write-Warning "Rollback incomplete; retained previous executable at $previous" }
+  if ($disabled) { Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null }
 }
-if (!$oldTask) {
-  $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
-  $action = New-ScheduledTaskAction -Execute $binary -Argument ('serve --config "' + $config + '"')
-  $logon = New-ScheduledTaskTrigger -AtLogOn -User $account
-  $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
-  $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
-  $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
-  Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger @($logon,$repeat) -Principal $principal -Settings $settings | Out-Null
-}
-Start-ScheduledTask -TaskName $taskName -TaskPath '\'
-for ($i = 0; $i -lt 15; $i++) {
-  $result = & $binary status --config $config 2>$null
-  if ($LASTEXITCODE -eq 0) { $result; exit 0 }
-  Start-Sleep -Seconds 4
-}
-& $binary status --config $config
-exit $LASTEXITCODE

@@ -76,9 +76,13 @@ func configCommand(args []string, out io.Writer) error {
 	if e != nil {
 		return e
 	}
+	originalBudget := c.Budget
 	changed := false
 	has := map[string]bool{}
 	f.Visit(func(v *flag.Flag) { has[v.Name] = true })
+	if *id != "" && !validID.MatchString(*id) {
+		return errors.New("invalid stable backend ID")
+	}
 	index := -1
 	for i, b := range c.Backends {
 		if b.ID == *id {
@@ -88,6 +92,9 @@ func configCommand(args []string, out io.Writer) error {
 	}
 	if *id != "" && index < 0 {
 		if action == "remove" && !has["interval"] && !has["budget"] && !has["connections"] && !has["secret-env"] && !has["origin"] && !has["controller-alias"] {
+			if e = os.Remove(grantPath(*p, *id)); e != nil && !os.IsNotExist(e) {
+				return e
+			}
 			return json.NewEncoder(out).Encode(Data{"version": 1, "changed": false, "restartRequired": false, "configuration": configSummary(c)})
 		}
 		return errors.New("unknown backend")
@@ -158,7 +165,31 @@ func configCommand(args []string, out io.Writer) error {
 			}
 		}
 	}
+	if action == "remove" || action == "revoke" {
+		if e = os.Remove(grantPath(*p, *id)); e != nil && !os.IsNotExist(e) {
+			return e
+		}
+	}
 	if changed {
+		if c.Budget < originalBudget {
+			dir := filepath.Join(filepath.Dir(*p), "history")
+			if e = os.MkdirAll(dir, 0700); e != nil {
+				return e
+			}
+			var locks []*os.File
+			defer func() {
+				for _, l := range locks {
+					l.Close()
+				}
+			}()
+			for _, b := range c.Backends {
+				l, e := lockJournal(filepath.Join(dir, b.ID+".lock"))
+				if e != nil {
+					return errors.New("stop Recorder before lowering the journal budget")
+				}
+				locks = append(locks, l)
+			}
+		}
 		// Lowering an active budget below existing storage would prevent startup.
 		// Validation is nonmutating; intentional retention changes require an
 		// explicit offline operation rather than silently dropping history.

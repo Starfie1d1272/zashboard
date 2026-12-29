@@ -213,13 +213,23 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 		q.Set("to", now())
 	}
 	prev := q.Get("cursor")
+	last := prev
 	var detail, summary string
 	first := true
 	for {
-		var p cliHistoryPage
-		if e := c.decode("history", q, &p); e != nil {
+		var wire struct {
+			Version    int                `json:"version"`
+			Events     *[]json.RawMessage `json:"events"`
+			NextCursor *string            `json:"nextCursor"`
+			Coverage   *cliCoverage       `json:"coverage"`
+		}
+		if e := c.decode("history", q, &wire); e != nil {
 			return e
 		}
+		if wire.Events == nil || wire.NextCursor == nil || wire.Coverage == nil {
+			return errors.New("malformed or incomplete history page")
+		}
+		p := cliHistoryPage{wire.Version, *wire.Events, *wire.NextCursor, *wire.Coverage}
 		if p.Version != 1 {
 			return errors.New("incompatible history response")
 		}
@@ -233,6 +243,43 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 			return errors.New("history retention changed during pagination; emitted prefix is incomplete")
 		}
 		for _, v := range p.Events {
+			var event struct {
+				ID       string                     `json:"id"`
+				Backend  string                     `json:"backendId"`
+				Observed string                     `json:"observedAt"`
+				Kind     string                     `json:"kind"`
+				At       string                     `json:"at"`
+				Source   string                     `json:"source"`
+				Data     map[string]json.RawMessage `json:"data"`
+			}
+			if e := json.Unmarshal(v, &event); e != nil || event.ID == "" || event.Backend != c.id || event.Kind == "" || event.Source == "" || event.Data == nil {
+				return errors.New("malformed history event or wrong backend")
+			}
+			at, e := date(event.Observed)
+			if e != nil || at != event.Observed {
+				return errors.New("invalid observation time")
+			}
+			if _, e := date(event.At); e != nil {
+				return errors.New("invalid event time")
+			}
+			lower, upper := q.Get("from"), q.Get("to")
+			if lower != "" {
+				lower, e = date(lower)
+				if e != nil {
+					return e
+				}
+			}
+			if upper != "" {
+				upper, e = date(upper)
+				if e != nil {
+					return e
+				}
+			}
+			key := event.Observed + "~" + event.ID
+			if (last != "" && key >= last) || (lower != "" && at < lower) || (upper != "" && at > upper) {
+				return errors.New("history order or window changed during pagination")
+			}
+			last = key
 			var compact bytes.Buffer
 			if e := json.Compact(&compact, v); e != nil {
 				return e
@@ -244,7 +291,7 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 		if p.NextCursor == "" {
 			return nil
 		}
-		if len(p.Events) == 0 || p.NextCursor == prev || (prev != "" && p.NextCursor >= prev) {
+		if len(p.Events) == 0 || p.NextCursor != last || p.NextCursor == prev || (prev != "" && p.NextCursor >= prev) {
 			return errors.New("recorder cursor did not advance")
 		}
 		prev = p.NextCursor
@@ -325,12 +372,14 @@ func agentReadCommand(args []string, out io.Writer) error {
 	}
 	results := make([]cliStatus, 0, len(clients))
 	healthy := len(clients) > 0
+	operational := healthy
 	for _, c := range clients {
 		s := c.status(time.Now())
 		results = append(results, s)
 		healthy = healthy && s.State == "healthy"
+		operational = operational && (s.State == "healthy" || s.Reason == "incomplete_controller_coverage" || s.Reason == "partial_health_retention" || s.Reason == "partial_journal_coverage")
 	}
-	if e := json.NewEncoder(out).Encode(Data{"version": 1, "healthy": healthy, "backends": results}); e != nil {
+	if e := json.NewEncoder(out).Encode(Data{"version": 1, "healthy": healthy, "operational": operational, "backends": results}); e != nil {
 		return e
 	}
 	if !healthy {

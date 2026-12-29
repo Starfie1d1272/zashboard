@@ -45,22 +45,43 @@ if [ "$noninteractive" = false ]; then
  fi
 fi
 if [ ! -f "$config" ] && [ -z "$controller" ]; then echo "A new installation requires --controller and an authorized binding" >&2;exit 2;fi
-# Validate ownership of an existing supervisor before modifying any files.
+# Check the effective service, not a filename or substring in a template.
+was_active=false was_enabled=false existing=false
 case "$os" in
  Darwin)
-  label=io.zashboard.recorder; file="$HOME/Library/LaunchAgents/$label.plist"
+  label=io.zashboard.recorder; file="$HOME/Library/LaunchAgents/$label.plist";domain="gui/$(id -u)/$label"
   if [ "$update" = true ] && [ ! -f "$file" ]; then echo "Existing per-user LaunchAgent not found" >&2;exit 1;fi
   if [ -f "$file" ]; then
+   existing=true
    [ "$(plutil -extract ProgramArguments.0 raw "$file")" = "$bin" ] &&
-   [ "$(plutil -extract ProgramArguments.3 raw "$file")" = "$config" ] ||
+   [ "$(plutil -extract ProgramArguments.1 raw "$file")" = serve ] &&
+   [ "$(plutil -extract ProgramArguments.2 raw "$file")" = --config ] &&
+   [ "$(plutil -extract ProgramArguments.3 raw "$file")" = "$config" ] &&
+   ! plutil -extract ProgramArguments.4 raw "$file" >/dev/null 2>&1 ||
    { echo "Existing LaunchAgent does not belong to this installer" >&2;exit 1; }
+   if loaded=$(launchctl print "$domain" 2>/dev/null); then
+    actual=$(printf '%s\n' "$loaded" | awk '/arguments = \{/{on=1;next} on && /\}/{exit} on{sub(/^[ \t]+/,"");print}')
+    wanted=$(printf '%s\n' "$bin" serve --config "$config")
+    [ "$actual" = "$wanted" ] || { echo "Effective LaunchAgent arguments differ" >&2;exit 1; }
+    was_active=true
+   fi
   fi;;
  Linux)
   command -v systemctl >/dev/null 2>&1 || { echo "No systemd; use the documented procd or container service." >&2;exit 1; }
   service="$HOME/.config/systemd/user/zashboard-recorder.service"
   if [ "$update" = true ] && [ ! -f "$service" ]; then echo "Existing per-user systemd unit not found" >&2;exit 1;fi
-  if [ -f "$service" ] && ! grep -Fq 'ExecStart=%h/.local/bin/zashboard-recorder serve' "$service"; then
-   echo "Existing unit does not belong to this installer" >&2;exit 1
+  if [ -f "$service" ]; then
+   existing=true
+   fragment=$(systemctl --user show zashboard-recorder.service -p FragmentPath --value)
+   effective=$(systemctl --user show zashboard-recorder.service -p ExecStart --value)
+   service_user=$(systemctl --user show zashboard-recorder.service -p User --value)
+   actual=$(printf '%s\n' "$effective" | sed -n 's/^.*argv\[\]=\(.*\) ; ignore_errors=.*$/\1/p')
+   if [ "$fragment" != "$service" ] || { [ -n "$service_user" ] && [ "$service_user" != "$(id -un)" ] && [ "$service_user" != "$(id -u)" ]; } ||
+    { [ "$actual" != "$bin serve --config $config" ] && { [ "$config" != "$HOME/.config/zashboard-recorder/config.json" ] || [ "$actual" != "$bin serve" ]; }; }; then
+    echo "Effective systemd service does not belong to this installer" >&2;exit 1
+   fi
+   if systemctl --user is-active --quiet zashboard-recorder.service; then was_active=true;fi
+   if systemctl --user is-enabled --quiet zashboard-recorder.service; then was_enabled=true;fi
   fi;;
 esac
 mkdir -p "$(dirname "$bin")" "$(dirname "$config")"
@@ -75,18 +96,57 @@ if [ -n "$controller" ]; then
  "$candidate" "$@"
 fi
 unset ZASHBOARD_SETUP_SECRET
-# Stage the verified binary before stopping only this Recorder.
+# Stage the verified binary and retain the previous executable only during
+# this transaction. Do not restart an incompatible old reader after migration.
+signature() {
+ for j in "$(dirname "$config")"/history/*.journal; do
+  [ ! -f "$j" ] || { printf '%s:' "$(basename "$j")";od -An -tx1 -N6 "$j"; }
+ done
+}
+old_signature=$(signature)
+previous=
+if [ -f "$bin" ]; then previous=$(mktemp "$bin.rollback.XXXXXX");cp -p "$bin" "$previous";fi
+installed=false done=false
+recover() {
+ rc=$?
+ trap - EXIT HUP INT TERM
+ rm -f "$bin.new"
+ if [ "$done" = true ]; then [ -z "$previous" ] || rm -f "$previous";exit "$rc";fi
+ if [ "$existing" = true ]; then
+  case "$os" in
+   Darwin) launchctl bootout "$domain" 2>/dev/null || true;;
+   Linux) systemctl --user stop zashboard-recorder.service 2>/dev/null || true;;
+  esac
+  if [ "$installed" = true ] && [ -n "$previous" ]; then
+   mv -f "$previous" "$bin";previous=
+  fi
+  if [ "$(signature)" != "$old_signature" ]; then
+   case "$os" in
+    Darwin) launchctl disable "$domain" || true;;
+    Linux) systemctl --user disable zashboard-recorder.service || true;;
+   esac
+   echo "Journal format changed; previous binary restored but its service is disabled. Reconcile the retained history offline." >&2
+  else
+   case "$os" in
+    Darwin) [ "$was_active" = false ] || launchctl bootstrap "gui/$(id -u)" "$file" || true;;
+    Linux)
+     if [ "$was_enabled" = true ]; then systemctl --user enable zashboard-recorder.service >/dev/null 2>&1 || true
+     else systemctl --user disable zashboard-recorder.service >/dev/null 2>&1 || true;fi
+     [ "$was_active" = false ] || systemctl --user start zashboard-recorder.service || true;;
+   esac
+  fi
+ fi
+ [ -z "$previous" ] || rm -f "$previous"
+ exit "$rc"
+}
+trap recover EXIT
+trap 'exit 1' HUP INT TERM
 cp "$candidate" "$bin.new";chmod 700 "$bin.new"
-trap 'rm -f "$bin.new"' EXIT HUP INT TERM
-# Stop and replace only the native Recorder; preserve its unit settings.
 case "$os" in
- Darwin)
-  if [ -f "$file" ]; then launchctl bootout "gui/$(id -u)/$label" 2>/dev/null || true;fi;;
- Linux)
-  if [ -f "$service" ]; then systemctl --user stop zashboard-recorder.service;fi;;
+ Darwin) if [ "$was_active" = true ]; then launchctl bootout "$domain";fi;;
+ Linux) if [ "$existing" = true ]; then systemctl --user stop zashboard-recorder.service;fi;;
 esac
-mv -f "$bin.new" "$bin"
-trap - EXIT HUP INT TERM
+mv -f "$bin.new" "$bin";installed=true
 case "$os" in
  Darwin)
   if [ ! -f "$file" ]; then
@@ -117,14 +177,22 @@ UMask=0077
 WantedBy=default.target
 UNIT
   fi
-  systemctl --user daemon-reload;systemctl --user enable zashboard-recorder.service;systemctl --user start zashboard-recorder.service;;
+  systemctl --user daemon-reload
+  if [ "$existing" = false ]; then systemctl --user enable zashboard-recorder.service;fi
+  systemctl --user start zashboard-recorder.service;;
 esac
 # Live status distinguishes an installed process from functioning collection.
 # Expect transient unready states during the first poll; do not claim success
 # until all configured backends have a fresh observation and storage is healthy.
 i=0
 while [ "$i" -lt 15 ]; do
- if result=$("$bin" status --config "$config" 2>/dev/null); then printf '%s\n' "$result";exit 0;fi
+ if result=$("$bin" status --config "$config" 2>/dev/null); then done=true;printf '%s\n' "$result";exit 0;fi
  i=$((i+1));sleep 4
 done
-"$bin" status --config "$config"
+# An available Recorder with controller degradation is not a broken upgrade.
+# capabilities/coverage is explicit in its JSON; preserve the new binary in
+# that case and return status 3. Transport/startup failure restores the old one.
+if result=$("$bin" status --config "$config" 2>/dev/null); then done=true;printf '%s\n' "$result";exit 0;fi
+if printf '%s' "$result" | grep -q '"operational":true'; then done=true;printf '%s\n' "$result";exit 3;fi
+printf '%s\n' "$result"
+exit 1

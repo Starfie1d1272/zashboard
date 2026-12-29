@@ -60,10 +60,15 @@ func TestAgentCLIQueryAllPinsTimeAndChecksCursor(t *testing.T) {
 			t.Error("missing fixed window")
 		}
 		next := ""
-		if pages == 1 || bad {
-			next = "2026-01-02T00:00:00.000000000Z~a"
+		observed := "2026-01-02T00:00:00.000000000Z"
+		if pages > 1 && !bad {
+			observed = "2026-01-01T00:00:00.000000000Z"
 		}
-		_ = json.NewEncoder(w).Encode(cliHistoryPage{Version: 1, Events: []json.RawMessage{json.RawMessage(`{"id":"x","data":{"counter":9223372036854775809}}`)}, NextCursor: next})
+		if pages == 1 || bad {
+			next = observed + "~a"
+		}
+		event, _ := json.Marshal(Data{"id": "a", "backendId": "fixture", "observedAt": observed, "at": observed, "kind": "health", "source": "fixture", "data": map[string]uint64{"counter": 9223372036854775809}})
+		_ = json.NewEncoder(w).Encode(cliHistoryPage{Version: 1, Events: []json.RawMessage{event}, NextCursor: next})
 	}))
 	defer server.Close()
 	c := recorderReadClient{server.URL, "fixture", "fixture-read", ""}
@@ -79,5 +84,24 @@ func TestAgentCLIQueryAllPinsTimeAndChecksCursor(t *testing.T) {
 	out.Reset()
 	if e := c.queryAll(url.Values{}, &out); e == nil {
 		t.Fatal("stalled cursor accepted")
+	}
+}
+
+func TestAgentCLIRejectsMalformedOrForeignPage(t *testing.T) {
+	for name, body := range map[string]string{
+		"missing events":   `{"version":1,"nextCursor":"","coverage":{}}`,
+		"missing coverage": `{"version":1,"events":[],"nextCursor":""}`,
+		"foreign backend":  `{"version":1,"events":[{"id":"a","backendId":"other","kind":"health","observedAt":"2026-01-01T00:00:00.000000000Z","at":"2026-01-01T00:00:00.000000000Z","source":"controller","data":{}}],"nextCursor":"","coverage":{}}`,
+		"storage error":    `{"version":1,"events":[],"nextCursor":"","coverage":{"storageError":true}}`,
+	} {
+		t.Run(name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))
+			defer server.Close()
+			c := recorderReadClient{server.URL, "fixture", "fixture-read", ""}
+			var out bytes.Buffer
+			if e := c.queryAll(url.Values{}, &out); e == nil || out.Len() != 0 {
+				t.Fatal("invalid page accepted", e, out.String())
+			}
+		})
 	}
 }
