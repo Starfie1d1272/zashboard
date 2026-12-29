@@ -26,6 +26,16 @@ Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe
 
 `zashboard --help` lists the command domains; each domain has detailed help. Use a named profile explicitly for operations that can alter network settings. See [policy groups, probes and providers](proxy-operations.md). Other domains include `rules`, `connections`, `traffic`, `memory`, `logs`, `config`, `dns`, `cache`, `geo`, `core`, `ui`, and `smart`. The core lifecycle applies only to explicitly declared standalone Controller ownership; do not use it to operate package-managed or embedded deployments. Do not retry an uncertain mutation until you have inspected current state.
 
+## Full UI
+
+The Full build includes the same no-fonts Lite dashboard resources, compressed once and embedded in a single executable. With an existing Vite build, generate the archive using `python3 scripts/package_cli_assets.py dist cli/ui-assets.zip` and build with `ZASHBOARD_FULL=1 cli/build.sh /tmp/zashboard development`.
+
+- `zashboard ui serve` opens a temporary HTTP listener on 127.0.0.1. Use the reported URL and stop it with Ctrl+C. Add `--profile ID` to transfer the explicitly selected HTTP(S) Controller configuration to the browser once. The browser acknowledges in-memory activation, not Controller connectivity. Only a random, short-lived session handle is kept in sessionStorage for reload (maximum eight hours and invalid after server exit); the Controller credential is never stored in browser Web Storage. `--json` emits readiness, an optional bootstrap ACK, and a final summary.
+- `zashboard ui export NEW_DIRECTORY` exports the same files, refusing to overwrite or merge into an existing directory.
+- `zashboard ui update` still updates the selected Controller's configured external UI, not this executable.
+
+The Full CLI does not change Controller settings merely by opening a dashboard. Lite release ZIP names and their external-ui update URLs stay unchanged.
+
 ## Development feedback
 
 Use `zashboard feedback add --help` to report friction with expected/observed behavior, a blocker and an improvement. For automated use prefer `feedback add --stdin` with an explicit `{"expected":"…","observed":"…","blocker":"…","suggestion":"…","domain":"status","state":"unknown"}` object. Never include raw command arguments, credentials, node/connection details or live configs. Entries retain the build identity, are local only and expire after 30 days (up to 64 entries). `feedback export` produces JSONL with coarse dates and best-effort redaction; review it before sharing. Nothing submits an Issue automatically. `ZASHBOARD_FEEDBACK_HINT=0` disables candidate hints; stable builds never emit them.

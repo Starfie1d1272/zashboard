@@ -1,5 +1,6 @@
 import { activeBackend } from '@/store/setup'
 import { watch } from 'vue'
+import { cliBootstrap } from './cli-bootstrap'
 import { fetchConfigs } from './config'
 import { initConnections, stopConnections } from './connections'
 import { initLogs, stopLogs } from './logs'
@@ -24,4 +25,6 @@ export const startBackendSession = () => {
   initSatistic()
 }
 
-watch(activeBackend, startBackendSession, { immediate: true })
+const watchBackend = () => watch(activeBackend, startBackendSession, { immediate: true })
+if (cliBootstrap) void cliBootstrap.then(watchBackend)
+else watchBackend()

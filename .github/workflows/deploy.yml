@@ -36,7 +36,7 @@ jobs:
       - run: pnpm type-check
       - uses: actions/setup-go@v6
         with:
-          go-version-file: recorder/go.mod
+          go-version: '1.26'
           cache: false
       - name: Build and verify no-fonts dashboard
         run: |
@@ -45,11 +45,21 @@ jobs:
           timeout 60s node test/recorder-persistence.mjs
           (cd recorder && go build -o "$RUNNER_TEMP/zashboard-recorder-fixture" .)
           ZASHBOARD_RECORDER_FIXTURE="$RUNNER_TEMP/zashboard-recorder-fixture" timeout 60s node test/recorder-managed-cli.mjs
+      - name: Verify Full CLI with the exact no-fonts Lite assets
+        run: |
+          python3 scripts/package_cli_assets.py dist cli/ui-assets.zip
+          ZASHBOARD_FULL=1 cli/build.sh "$RUNNER_TEMP/zashboard-full" development
+          python3 cli/test_full_ui.py "$RUNNER_TEMP/zashboard-full" dist
+          ZASHBOARD_CLI_FIXTURE="$RUNNER_TEMP/zashboard-full" timeout 60s node test/native-ui-bootstrap.mjs
+          python3 cli/test_cli.py "$RUNNER_TEMP/zashboard-full"
+          du -h cli/ui-assets.zip "$RUNNER_TEMP/zashboard-full"
       - name: Package and verify all dashboard variants
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         run: |
           cp LICENSE dist/
+          cli/package_full.sh dist "$RUNNER_TEMP/full-artifacts" "$(if [ "${GITHUB_REF#refs/tags/v}" != "$GITHUB_REF" ]; then echo stable; else echo development; fi)"
           zip -qr dist-no-fonts.zip dist
+          cp "$RUNNER_TEMP/full-artifacts"/zashboard-full-* .
           pnpm build
           cp LICENSE dist/
           zip -qr dist.zip dist
@@ -59,15 +69,18 @@ jobs:
           for archive in dist.zip dist-no-fonts.zip dist-cdn-fonts.zip; do
             unzip -tq "$archive"
           done
-          sha256sum dist.zip dist-no-fonts.zip dist-cdn-fonts.zip > SHA256SUMS
+          sha256sum dist.zip dist-no-fonts.zip dist-cdn-fonts.zip zashboard-full-* > SHA256SUMS
           git rev-parse HEAD > dashboard-source.sha
+          python3 scripts/artifact_manifest.py > artifacts.json
       - uses: actions/upload-artifact@v4
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         with:
           name: dashboard
           path: |
             dist*.zip
+            zashboard-full-*
             SHA256SUMS
+            artifacts.json
             dashboard-source.sha
           if-no-files-found: error
 
@@ -94,7 +107,7 @@ jobs:
           test "$(cat dashboard-source.sha)" = "$(git rev-parse HEAD)"
           sha256sum --check SHA256SUMS
           python3 scripts/release_notes.py release "$GITHUB_REF_NAME" > release-notes.md
-          gh release create "$GITHUB_REF_NAME" dist.zip dist-no-fonts.zip dist-cdn-fonts.zip --verify-tag --notes-file release-notes.md
+          gh release create "$GITHUB_REF_NAME" dist.zip dist-no-fonts.zip dist-cdn-fonts.zip zashboard-full-* SHA256SUMS artifacts.json --verify-tag --notes-file release-notes.md
       - name: Publish gh-pages-cdn-fonts branch
         env:
           GH_TOKEN: ${{ github.token }}

@@ -12,7 +12,7 @@ type LegacyBackend = Omit<Backend, 'type'> & {
 
 // Keep entries from other backends intact for users sharing storage with older builds.
 const storedBackends = useStorage<LegacyBackend[]>('setup/api-list', [])
-export const backendList = computed(() =>
+const savedBackends = computed(() =>
   storedBackends.value
     .filter((item) => !item.type || item.type === 'clash')
     .map((item): Backend => {
@@ -26,10 +26,20 @@ export const backendList = computed(() =>
     }),
 )
 
-export const activeUuid = useStorage<string>('setup/active-uuid', '')
+const savedActiveUuid = useStorage<string>('setup/active-uuid', '')
+const nativeBackend = ref<Backend | null>(null)
+export const nativeSessionKey = 'zashboard/native-session'
+export const backendList = computed(() =>
+  nativeBackend.value ? [nativeBackend.value, ...savedBackends.value] : savedBackends.value,
+)
+export const isNativeBackend = (id: string) => nativeBackend.value?.uuid === id
+export const activeUuid = computed(() => nativeBackend.value?.uuid ?? savedActiveUuid.value)
 
-if (activeUuid.value && !backendList.value.some((item) => item.uuid === activeUuid.value)) {
-  activeUuid.value = ''
+if (
+  savedActiveUuid.value &&
+  !savedBackends.value.some((item) => item.uuid === savedActiveUuid.value)
+) {
+  savedActiveUuid.value = ''
 }
 export const activeBackend = computed(() =>
   backendList.value.find((backend) => backend.uuid === activeUuid.value),
@@ -38,12 +48,28 @@ export const activeBackend = computed(() =>
 // The same profile UUID may be reassigned to a different controller. Keep the
 // opaque history binding in the same saved entry, not a second address/secret map.
 export const activeBackendHistoryBinding = computed(() => {
+  if (nativeBackend.value) return nativeBackend.value.uuid
   const profile = storedBackends.value.find((item) => item.uuid === activeUuid.value)
   return profile ? (profile.operationHistoryBinding ?? profile.uuid) : ''
 })
 
+export const activateNativeBackend = (backend: Omit<Backend, 'uuid'>) => {
+  nativeBackend.value = { ...backend, uuid: uuid() }
+}
+
+const disconnectNativeBackend = () => {
+  nativeBackend.value = null
+  try {
+    sessionStorage.removeItem(nativeSessionKey)
+  } catch {
+    // Storage is inaccessible; no controller credential was stored there.
+  }
+}
+
 export const setActiveBackend = (uuid: string) => {
-  activeUuid.value = uuid
+  if (isNativeBackend(uuid)) return
+  savedActiveUuid.value = uuid
+  if (nativeBackend.value) disconnectNativeBackend()
 }
 
 export type BackendManagerView =
@@ -52,7 +78,8 @@ export type BackendManagerView =
 export const backendManagerView = ref<BackendManagerView | null>(null)
 
 export const openBackendManager = (view: BackendManagerView = { mode: 'list' }) => {
-  backendManagerView.value = view
+  backendManagerView.value =
+    view.mode === 'edit' && isNativeBackend(view.uuid) ? { mode: 'list' } : view
 }
 
 export const closeBackendManager = () => {
@@ -79,7 +106,7 @@ export const switchActiveBackend = (direction: 1 | -1) => {
 }
 
 export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
-  const currentEnd = backendList.value.find((end) => {
+  const currentEnd = savedBackends.value.find((end) => {
     return isEqual(omit(end, 'uuid'), backend)
   })
 
@@ -101,6 +128,7 @@ export const addBackend = (backend: Omit<Backend, 'uuid'>) => {
 const newHistoryBinding = () => uuid()
 
 export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
+  if (isNativeBackend(uuid)) return
   const index = storedBackends.value.findIndex((end) => end.uuid === uuid)
   if (index !== -1) {
     const previous = storedBackends.value[index]
@@ -119,12 +147,18 @@ export const updateBackend = (uuid: string, backend: Omit<Backend, 'uuid'>) => {
 }
 
 export const removeBackend = (uuid: string) => {
+  if (isNativeBackend(uuid)) {
+    disconnectNativeBackend()
+    return
+  }
   const wasActive = activeUuid.value === uuid
 
   storedBackends.value = storedBackends.value.filter((end) => end.uuid !== uuid)
 
   if (wasActive) {
     setActiveBackend(backendList.value[0]?.uuid ?? '')
+  } else if (savedActiveUuid.value === uuid) {
+    savedActiveUuid.value = savedBackends.value[0]?.uuid ?? ''
   }
 
   sourceIPLabelList.value.forEach((label) => {

@@ -1,3 +1,4 @@
+import { cliBootstrap } from '@/assembly/cli-bootstrap'
 import '@/helper/dayjs'
 import 'tippy.js/animations/scale.css'
 import 'tippy.js/dist/tippy.css'
@@ -6,6 +7,7 @@ import App from './App.vue'
 import { loadFonts } from './assets/load-fonts'
 import './assets/main.css'
 import { applyCustomCSS, applyCustomThemes, applyKsuTheme } from './helper'
+import { showNotification } from './helper/notification'
 import { i18n } from './i18n'
 import router from './router'
 
@@ -24,8 +26,23 @@ applyCustomCSS()
 applyKsuTheme()
 loadFonts()
 
-const app = createApp(App)
+const mount = () => {
+  const app = createApp(App)
+  app.use(router)
+  app.use(i18n)
+  app.mount('#app')
+}
 
-app.use(router)
-app.use(i18n)
-app.mount('#app')
+if (cliBootstrap) {
+  void cliBootstrap.then((outcome) => {
+    mount()
+    if (outcome !== 'complete') {
+      showNotification({
+        content: outcome === 'ack-failed' ? 'nativeLaunchAckFailed' : 'nativeLaunchImportFailed',
+        type: 'alert-warning',
+      })
+    }
+  })
+} else {
+  mount()
+}
