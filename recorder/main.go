@@ -27,7 +27,7 @@ func main() {
 }
 func cmd(args []string, out io.Writer) error {
 	if len(args) == 0 {
-		return errors.New("expected init, add, pair, serve, query, export-legacy or version")
+		return errors.New("expected init, add, pair, pair-status, serve, query, export-legacy or version")
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
 	p := f.String("config", defaultPath(), "private Recorder configuration")
@@ -38,6 +38,9 @@ func cmd(args []string, out io.Writer) error {
 	connections := f.Bool("connections", false, "record connection metadata for the authorized device scope")
 	alias := f.String("controller-alias", "", "explicit canonical Controller URL as seen by this dashboard")
 	link := f.Bool("link", false, "return five-minute single-use authorization link")
+	managedLink := f.Bool("managed-link", false, "return a managed local single-use authorization link")
+	requestID := f.String("request-id", "", "managed pairing request ID")
+	wait := f.Int("wait", 0, "wait for managed pairing confirmation, seconds")
 	dashboard := f.String("dashboard", "", "dashboard URL, including its install path")
 	origin := f.String("origin", "", "exact dashboard origin")
 	kind := f.String("kind", "", "event kind")
@@ -66,6 +69,14 @@ func cmd(args []string, out io.Writer) error {
 		return nil
 	}
 	if args[0] == "init" {
+		if e := os.MkdirAll(filepath.Dir(*p), 0700); e != nil {
+			return e
+		}
+		lock, e := configLock(*p)
+		if e != nil {
+			return errors.New("configuration is busy")
+		}
+		defer lock.Close()
 		if _, e := os.Stat(*p); e == nil {
 			return errors.New("configuration already exists (not overwritten)")
 		} else if !os.IsNotExist(e) {
@@ -76,7 +87,7 @@ func cmd(args []string, out io.Writer) error {
 	}
 	var c Config
 	var e error
-	if args[0] != "query" || *u == "" {
+	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && (args[0] != "query" || *u == "") {
 		c, e = readConfig(*p)
 		if e != nil {
 			return e
@@ -84,6 +95,15 @@ func cmd(args []string, out io.Writer) error {
 	}
 	switch args[0] {
 	case "add":
+		lock, e := configLock(*p)
+		if e != nil {
+			return errors.New("configuration is busy")
+		}
+		defer lock.Close()
+		c, e = readConfig(*p)
+		if e != nil {
+			return e
+		}
 		v, e := safeURL(*u)
 		if e != nil {
 			return e
@@ -113,12 +133,44 @@ func cmd(args []string, out io.Writer) error {
 		c.Backends = append(c.Backends, Backend{ID: *id, URL: v, Secret: secret, Read: token(), Receipt: token(), Connections: *connections})
 		return save(*p, c)
 	case "pair":
+		if *link && *managedLink {
+			return errors.New("--link and --managed-link are mutually exclusive")
+		}
 		if !browserOrigin(*origin) {
 			return errors.New("expected exact HTTPS or loopback origin")
+		}
+		lock, e := configLock(*p)
+		if e != nil {
+			return errors.New("pairing state is busy")
+		}
+		defer lock.Close()
+		// Pairing may modify shared origins; read them again under the lock.
+		c, e = readConfig(*p)
+		if e != nil {
+			return e
 		}
 		for i, b := range c.Backends {
 			if b.ID != *id {
 				continue
+			}
+			managedController := ""
+			if *managedLink {
+				if _, e = pairDashboard(*origin, *dashboard); e != nil {
+					return e
+				}
+				managedController = b.URL
+				if *alias != "" {
+					managedController, e = safeURL(*alias)
+					if e != nil {
+						return e
+					}
+				}
+				if !validManagedPair(c, b, *origin, managedController) {
+					return errors.New("managed authorization requires the exact registered loopback Controller, Dashboard and Recorder")
+				}
+				if e := managedGrantAvailable(*p, b.ID); e != nil {
+					return e
+				}
 			}
 			changed := false
 			if !slices.Contains(b.Origins, *origin) {
@@ -141,8 +193,8 @@ func cmd(args []string, out io.Writer) error {
 					return e
 				}
 			}
-			if *link {
-				v, e := pairLink(*p, c, b, *origin, *dashboard)
+			if *link || *managedLink {
+				v, e := pairLink(*p, c, b, *origin, *dashboard, managedController)
 				if e != nil {
 					return e
 				}
@@ -152,6 +204,8 @@ func cmd(args []string, out io.Writer) error {
 			return json.NewEncoder(out).Encode(pairingData(c, b))
 		}
 		return errors.New("unknown backend")
+	case "pair-status":
+		return pairStatus(*p, *id, *requestID, *wait, out)
 	case "serve":
 		return serve(*p, c)
 	case "export-legacy":

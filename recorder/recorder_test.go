@@ -153,7 +153,7 @@ func TestPassiveMultiBackendEndToEnd(t *testing.T) {
 	if e = json.Unmarshal(data, &result); e != nil || len(result.Events) != 1 || result.Events[0].Data["outcome"] != "accepted" {
 		t.Fatal("duplicate operation")
 	}
-	link, e := pairLink(config, c, b, origin, origin+"/ui/")
+	link, e := pairLink(config, c, b, origin, origin+"/ui/", "")
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -321,4 +321,177 @@ func TestLossAndProviderRemovalAreNotNegativeMeasurements(t *testing.T) {
 	if got := redactString("user@example / Tokyo 192.0.2.2", nil); got != "user@example / Tokyo 192.0.2.2" {
 		t.Fatal("ordinary local values lost")
 	}
+}
+
+func TestManagedPairingGrant(t *testing.T) {
+	dir := t.TempDir()
+	config := filepath.Join(dir, "config.json")
+	origin := "http://127.0.0.1:9090"
+	b := Backend{ID: "managed", URL: origin, Read: token(), Receipt: token()}
+	c := Config{Version: 1, Listen: addr, Collector: "fixture", Interval: 30, Budget: 8 << 20, Backends: []Backend{b}}
+	if e := save(config, c); e != nil {
+		t.Fatal(e)
+	}
+	issue := func(origin, dashboard, alias string, managed bool) (Data, error) {
+		flags := []string{"pair", "--config", config, "--id", b.ID, "--origin", origin, "--dashboard", dashboard}
+		if managed {
+			flags = append(flags, "--managed-link")
+		} else {
+			flags = append(flags, "--link")
+		}
+		if alias != "" {
+			flags = append(flags, "--controller-alias", alias)
+		}
+		var out bytes.Buffer
+		if e := cmd(flags, &out); e != nil {
+			return nil, e
+		}
+		u, e := url.Parse(strings.TrimSpace(out.String()))
+		if e != nil {
+			return nil, e
+		}
+		raw, e := base64.RawURLEncoding.DecodeString(strings.TrimPrefix(u.Fragment, "recorderPair="))
+		if e != nil {
+			return nil, e
+		}
+		var data Data
+		e = json.Unmarshal(raw, &data)
+		return data, e
+	}
+	for _, test := range [][3]string{
+		{"https://remote.example", "https://remote.example/ui/", ""},
+		{origin, "https://remote.example/ui/", ""},
+		{origin, origin + "/ui/", "http://127.0.0.1:9091"},
+	} {
+		if _, e := issue(test[0], test[1], test[2], true); e == nil {
+			t.Fatal("improper managed authorization accepted")
+		}
+	}
+	disk, e := readConfig(config)
+	if e != nil || len(disk.Backends[0].Origins) != 0 || len(disk.Backends[0].Aliases) != 0 {
+		t.Fatal("rejected managed command changed configuration")
+	}
+	h, e := openHistory(dir, b, c.Budget)
+	if e != nil {
+		t.Fatal(e)
+	}
+	s := service{c, config, map[string]*history{b.ID: h}}
+	var response Data
+	var auth string
+	exchange := func(origin string, data Data) int {
+		r := httptest.NewRequest("POST", "/v1/backends/managed/pair", bytes.NewReader(encoded(data)))
+		r.Header.Set("Origin", origin)
+		r.Header.Set("Content-Type", "application/json")
+		if auth != "" {
+			r.Header.Set("Authorization", "Bearer "+auth)
+		}
+		w := httptest.NewRecorder()
+		s.ServeHTTP(w, r)
+		response = nil
+		_ = json.Unmarshal(w.Body.Bytes(), &response)
+		return w.Code
+	}
+	status := func(requestID string, expected string) {
+		var out bytes.Buffer
+		e := cmd([]string{"pair-status", "--config", config, "--id", b.ID, "--request-id", requestID}, &out)
+		var data Data
+		if json.Unmarshal(out.Bytes(), &data) != nil || data["state"] != expected || data["requestId"] != requestID || (e == nil) != (expected == "bound") {
+			t.Fatalf("unexpected private CLI status: %s, %v", out.String(), e)
+		}
+	}
+	manual, e := issue(origin, origin+"/ui/", "", false)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if got := exchange(origin, Data{"code": manual["code"], "managedController": b.URL}); got != 403 {
+		t.Fatalf("forged managed mode: %d", got)
+	}
+	if got := exchange(origin, Data{"code": manual["code"]}); got != 200 {
+		t.Fatalf("manual still valid: %d", got)
+	}
+	managed, e := issue(origin, origin+"/ui/", "", true)
+	if e != nil || managed["managedController"] != b.URL {
+		t.Fatal("managed grant missing exact controller")
+	}
+	requestID := managed["requestId"].(string)
+	status(requestID, "issued")
+	if _, e := issue(origin, origin+"/ui/", "", true); e == nil {
+		t.Fatal("pending grant replaced")
+	}
+	payload := Data{"code": managed["code"], "managedController": b.URL, "requestId": requestID}
+	if got := exchange("http://127.0.0.1:9091", payload); got != 403 {
+		t.Fatalf("wrong origin: %d", got)
+	}
+	if got := exchange(origin, Data{"code": managed["code"]}); got != 403 {
+		t.Fatalf("managed grant exchanged as ordinary: %d", got)
+	}
+	if got := exchange(origin, Data{"code": managed["code"], "managedController": origin + "/wrong", "requestId": requestID}); got != 403 {
+		t.Fatalf("wrong controller: %d", got)
+	}
+	if got := exchange(origin, payload); got != 200 {
+		t.Fatalf("managed exchange: %d", got)
+	}
+	ack := response["managedAck"].(string)
+	status(requestID, "exchanged")
+	if got := exchange(origin, payload); got != 410 {
+		t.Fatalf("managed replay: %d", got)
+	}
+	acknowledge := Data{"ack": ack, "managedController": b.URL, "requestId": requestID}
+	if got := exchange(origin, Data{"ack": token(), "managedController": b.URL, "requestId": requestID}); got != 403 {
+		t.Fatalf("forged acknowledgement: %d", got)
+	}
+	if got := exchange(origin, acknowledge); got != 200 {
+		t.Fatalf("acknowledgement: %d", got)
+	}
+	status(requestID, "bound")
+	// A concurrent config writer holds the same lock; status must wait rather
+	// than assume the grant vanished, and add must not bypass that lock.
+	lock, e := configLock(config)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e := cmd([]string{"add", "--config", config, "--id", "racing", "--url", "http://127.0.0.1:9099"}, io.Discard); e == nil {
+		t.Fatal("add bypassed shared config lock")
+	}
+	go func() { time.Sleep(300 * time.Millisecond); lock.Close() }()
+	var waiting bytes.Buffer
+	if e := cmd([]string{"pair-status", "--config", config, "--id", b.ID, "--request-id", requestID, "--wait", "2"}, &waiting); e != nil {
+		t.Fatalf("status failed to wait for busy config: %v", e)
+	}
+	if !strings.Contains(waiting.String(), `"state":"bound"`) {
+		t.Fatal("missing bound state after wait")
+	}
+	if got := exchange(origin, acknowledge); got != 200 {
+		t.Fatalf("ACK retry: %d", got)
+	}
+	existing, e := issue(origin, origin+"/ui/", "", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	existingID := existing["requestId"].(string)
+	existingProof := Data{"code": existing["code"], "managedController": b.URL, "requestId": existingID, "alreadyBound": true}
+	if got := exchange(origin, existingProof); got != 403 {
+		t.Fatalf("missing read scope: %d", got)
+	}
+	auth = b.Read
+	if got := exchange(origin, existingProof); got != 200 || response["readToken"] != nil {
+		t.Fatalf("healthy binding proof: %d", got)
+	}
+	status(existingID, "bound")
+	if got := exchange(origin, existingProof); got != 200 || response["readToken"] != nil {
+		t.Fatalf("healthy proof retry: %d", got)
+	}
+	auth = ""
+	expired, e := issue(origin, origin+"/ui/", "", true)
+	if e != nil {
+		t.Fatal(e)
+	}
+	g := grant{Digest: fullDigest(expired["code"].(string)), Expires: time.Now().Add(-time.Second), Origin: origin, Controller: b.URL, RequestID: expired["requestId"].(string), State: "issued"}
+	if e := replace(grantPath(config, b.ID), encoded(g)); e != nil {
+		t.Fatal(e)
+	}
+	if got := exchange(origin, Data{"code": expired["code"], "managedController": b.URL, "requestId": expired["requestId"]}); got != 410 {
+		t.Fatalf("expired managed grant: %d", got)
+	}
+	status(g.RequestID, "expired")
 }

@@ -57,4 +57,4 @@ WantedBy=default.target
 UNIT
   systemctl --user daemon-reload;systemctl --user enable zashboard-recorder.service;systemctl --user restart zashboard-recorder.service;;
 esac
-printf 'Recorder service started. Pair your dashboard using: %s pair --id <backend> --origin <origin> --link\n' "$bin"
+printf 'Recorder service started. Authorized local deployment: verify service, then issue/open privately: %s pair --id <backend> --origin <loopback-origin> --dashboard <dashboard-url> --managed-link\n' "$bin"

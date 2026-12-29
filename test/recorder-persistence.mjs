@@ -15,6 +15,8 @@ const token = 'synthetic-read-token'
 const receiptToken = 'synthetic-receipt-token'
 const id = 'fixture'
 const code = 'A'.repeat(43)
+const requestId = 'B'.repeat(43)
+const managedAck = 'C'.repeat(43)
 const key = 'cache/runtime-history-recorders'
 // Aggregate counts from actual 37-node observed rounds, not a live account or private log.
 const actualReplay = process.env.ZASHBOARD_OVERVIEW_REPLAY
@@ -105,17 +107,21 @@ const scenario = async (mode) => {
     res.setHeader('Content-Type', 'application/json')
     if (req.method === 'OPTIONS') return res.writeHead(204).end()
     if (path === '/v1/backends/fixture/pair' && req.method === 'POST') {
-      pairs++
-      return res.end(
-        JSON.stringify({
-          version: 1,
-          backendId: id,
-          baseUrl,
-          controllerUrl: mock.url,
-          readToken: token,
-          receiptToken,
-        }),
-      )
+      const chunks = []
+      req.on('data', chunk => chunks.push(chunk))
+      req.on('end', () => {
+        const body = JSON.parse(Buffer.concat(chunks).toString())
+        assert.equal(body.managedController, mode.startsWith('managed') ? mock.url : undefined)
+        if (body.ack || body.alreadyBound) {
+          assert.equal(body.requestId, requestId)
+          assert.ok(body.ack === managedAck || (body.alreadyBound && req.headers.authorization === 'Bearer ' + token))
+          return res.end(JSON.stringify({ requestId, state: 'bound' }))
+        }
+        pairs++
+        if (mode === 'managed-forged') return res.writeHead(403).end('{}')
+        res.end(JSON.stringify({ version: 1, backendId: id, baseUrl, controllerUrl: mock.url, readToken: token, receiptToken, managedAck }))
+      })
+      return
     }
     if (req.headers.authorization !== 'Bearer ' + token) return res.writeHead(401).end('{}')
     if (path.endsWith('/capabilities'))
@@ -138,6 +144,9 @@ const scenario = async (mode) => {
     }
     if (path.endsWith('/history')) {
       historyCalls++
+      if (mode.startsWith('managed')) return res.end(JSON.stringify({
+        version: 1, events: [], coverage: { intervalSeconds: 30, lastPollAt: new Date().toISOString(), streams: { version: { state: 'ok' } } },
+      }))
       return res.writeHead(500).end('{}')
     }
     res.writeHead(404).end('{}')
@@ -182,10 +191,9 @@ const scenario = async (mode) => {
         if (k === ${JSON.stringify(key)}) throw new DOMException('synthetic quota', 'QuotaExceededError');
         return write.call(this, k, v);
       };`,
-      })
-    if (mode === 'blocked')
-      await page.call('Page.addScriptToEvaluateOnNewDocument', {
-        source: `const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function(name, ...args) {
+    })
+    if (mode === 'blocked' || mode === 'managed-blocked') await page.call('Page.addScriptToEvaluateOnNewDocument', {
+      source: `const open = IDBFactory.prototype.open; IDBFactory.prototype.open = function(name, ...args) {
         if (name === 'runtime-history-recorder') throw new DOMException('synthetic failure', 'InvalidStateError');
         return open.call(this, name, ...args);
       };`,
@@ -241,11 +249,23 @@ const scenario = async (mode) => {
       console.log('PASS legacy migration: committed, removed, disconnect not resurrected')
       return
     }
-    const grant = Buffer.from(JSON.stringify({ v: 1, baseUrl, backendId: id, code })).toString(
-      'base64url',
-    )
+    const managed = mode.startsWith('managed')
+    const grant = Buffer.from(JSON.stringify({
+      v: 1, baseUrl, backendId: id, code,
+      ...(managed ? { managedController: mode === 'managed-mismatch' ? mock.url + '/other' : mock.url, requestId } : {}),
+    })).toString('base64url')
     await page.goto(app.url + '/#recorderPair=' + grant)
-    await button(page, 'Connect recorder')
+    if (managed) {
+      if (mode === 'managed' || mode === 'managed-forged') await wait(() => pairs === 1, 'automatic exchange')
+      await openHistory(page, app.url)
+      if (mode !== 'managed') {
+        await wait(() => text(page, mode === 'managed-blocked' ? 'Browser could not read or save Recorder authorization' : 'Device recording not enabled'), 'managed pairing rejected')
+        assert.equal(pairs, mode === 'managed-forged' ? 1 : 0)
+        assert.equal(await text(page, 'Connect recorder'), false, 'no manual confirmation fallback')
+        console.log('PASS ' + mode + ': no automatic connection')
+        return
+      }
+    } else await button(page, 'Connect recorder')
     if (mode === 'blocked' || mode === 'legacy-blocked') {
       await wait(
         () => text(page, 'Browser could not read or save Recorder authorization'),
@@ -461,10 +481,17 @@ const scenario = async (mode) => {
         await page.screenshot(join(process.env.ZASHBOARD_OVERVIEW_SCREENSHOTS, 'dark-mobile.png'))
       }
     }
-    assert.equal(historyCalls, 0, 'no raw history requests')
+    if (managed) {
+      await page.goto(app.url + '/#recorderPair=' + grant)
+      await openHistory(page, app.url)
+      await wait(() => text(page, 'Recorder connected'), 'already healthy authorization')
+      assert.equal(pairs, 1, 'already valid authorization is not replaced')
+    }
+    if (!managed) assert.equal(historyCalls, 0, 'no raw history requests')
+    else assert.ok(historyCalls >= 1, 'managed pairing confirmed an actual history read')
     console.log(
       'PASS ' +
-        (mode === 'quota' ? 'Recorder localStorage quota' : 'normal profile') +
+        (managed ? 'managed automatic pairing' : mode === 'quota' ? 'Recorder localStorage quota' : 'normal profile') +
         ': one pair, reload and reopen',
     )
   } finally {
@@ -484,3 +511,8 @@ await scenario('blocked')
 await scenario('legacy-blocked')
 await scenario('legacy')
 await scenario('old-recorder')
+
+await scenario('managed')
+await scenario('managed-blocked')
+await scenario('managed-mismatch')
+await scenario('managed-forged')
