@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"strings"
 	"testing"
 	"time"
+	"unicode/utf16"
 )
 
 func serviceFixture(t *testing.T, manager, name, definition string) recorderServiceState {
@@ -116,8 +119,8 @@ func TestMacServiceOwnershipAndLifecycle(t *testing.T) {
 			}
 			switch args[0] {
 			case "print":
-				if args[1] == "gui/1000" {
-					return "domain", nil
+				if args[1] != "gui/1000/"+d.Name {
+					t.Fatalf("Unexpected broad service query: %v", args)
 				}
 				if !loaded && !foreign {
 					return "Could not find service in domain", errors.New("not found")
@@ -166,7 +169,18 @@ func TestWindowsServiceResultClassification(t *testing.T) {
 	t.Setenv("LOCALAPPDATA", t.TempDir())
 	for _, mode := range []string{"ok", "ownership", "unconfirmed"} {
 		run := func(ctx context.Context, bin string, args ...string) (string, error) {
-			if bin != "powershell.exe" || !strings.Contains(strings.Join(args, " "), "Get-ScheduledTask -TaskName $name -TaskPath") {
+			if bin != "powershell.exe" || len(args) != 4 || args[2] != "-EncodedCommand" {
+				t.Fatal("Not invoking the fixed Scheduler script")
+			}
+			decoded, err := base64.StdEncoding.DecodeString(args[3])
+			if err != nil || len(decoded)%2 != 0 {
+				t.Fatal("Invalid Windows script encoding")
+			}
+			units := make([]uint16, len(decoded)/2)
+			for i := range units {
+				units[i] = binary.LittleEndian.Uint16(decoded[i*2:])
+			}
+			if !strings.Contains(string(utf16.Decode(units)), "Get-ScheduledTask -TaskName $name -TaskPath") {
 				t.Fatal("Not using exact task API")
 			}
 			return fmt.Sprintf(`{"state":"disabled","installed":true,"owned":%v,"code":%q,"enabled":false}`, mode != "ownership", mode), nil

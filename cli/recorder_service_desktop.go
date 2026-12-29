@@ -2,6 +2,8 @@ package main
 
 import (
 	"context"
+	"encoding/base64"
+	"encoding/binary"
 	"encoding/json"
 	"errors"
 	"os"
@@ -9,13 +11,11 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+	"unicode/utf16"
 )
 
 func readMacRecorder(ctx context.Context, run serviceCommand, d recorderServiceState, uid string) (recorderServiceState, os.FileInfo, *commandError) {
 	domain := "gui/" + uid
-	if _, err := serviceCommandTimeout(ctx, run, "launchctl", "print", domain); err != nil {
-		return d, nil, serviceUnavailable()
-	}
 	file, e := regularServiceFile(d.Definition)
 	if e != nil {
 		return d, nil, e
@@ -179,7 +179,12 @@ func manageWindowsRecorderService(ctx context.Context, run serviceCommand, actio
 	d.History = filepath.Join(filepath.Dir(d.Config), "history")
 	// Command is a fixed script; action is selected by the validated CLI enum.
 	// PowerShell computes paths and effective principal in the local user context.
-	out, err := serviceCommandTimeout(ctx, run, "powershell.exe", "-NoProfile", "-NonInteractive", "-Command", "$action='"+action+"'\n"+windowsRecorderServiceScript)
+	script := utf16.Encode([]rune("$action='" + action + "'\n" + windowsRecorderServiceScript))
+	encoded := make([]byte, 0, len(script)*2)
+	for _, r := range script {
+		encoded = binary.LittleEndian.AppendUint16(encoded, r)
+	}
+	out, err := serviceCommandTimeout(ctx, run, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded))
 	if errors.Is(err, exec.ErrNotFound) {
 		return d, unsupported("Windows Task Scheduler PowerShell interface is unavailable")
 	}
@@ -210,6 +215,8 @@ func manageWindowsRecorderService(ctx context.Context, run serviceCommand, actio
 
 const windowsRecorderServiceScript = `
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+$WarningPreference = 'SilentlyContinue'
 $name = 'Zashboard Runtime Recorder'
 $binary = Join-Path $env:LOCALAPPDATA 'zashboard-recorder\zashboard-recorder.exe'
 $config = Join-Path $env:APPDATA 'zashboard-recorder\config.json'

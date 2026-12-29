@@ -99,7 +99,7 @@ func (a *application) recorderServiceCommand(ctx context.Context, args []string)
 	}
 	human := fmt.Sprintf("%s: %s (%s)", state.Name, state.State, state.Manager)
 	if args[0] == "uninstall" {
-		human += "\nService registration removed; executable, config and history retained."
+		human += "\nNo installer-owned service registration remains; executable, config and history retained."
 	}
 	r := verified(op, "", state, human)
 	r.Evidence = []readEvidence{{"LOCAL", state.Manager, "verified"}}
