@@ -11,3 +11,21 @@ Run `zashboard COMMAND --help` for the argument order. Use `--json --profile ID`
 - Whole-provider health checks use configured Controller targets and can probe every member of the named provider. They do not sweep other providers. Mihomo returns 204 without measurements; the CLI reports only fresher configured-target history observed after the request, not causation or per-request latency. Missing history, unsynchronized clocks, or absent readback may give an unknown outcome. The CLI does not trigger extra probes to obtain evidence.
 - Provider refresh acknowledgment alone is not proof of a state change. A newer timestamp, changed member list, or changed rule count is evidence; unchanged or unavailable readback is unknown. Do not retry a write solely because its verification was inconclusive.
 - `smart weights [GROUP]` only reads cached rankings. No entries is a valid result; unavailable groups are reported separately.
+
+## Explicit batch operations
+
+Examples (the profile is fixed for every item):
+
+~~~sh
+zashboard --profile local --json providers proxies update provider-a provider-b
+zashboard --profile local --json providers rules update --all
+zashboard --profile local --json test groups group-a group-b --url https://example.invalid/204 --expected 204
+zashboard --profile local --json test nodes --all --url https://example.invalid/204 --expected 204
+zashboard --profile local --json test group-members group-a group-b --url https://example.invalid/204 --expected 204
+zashboard --profile local --json test provider-members provider-a --all --url https://example.invalid/204 --expected 204
+~~~
+
+- No command silently expands an omitted selection to all. Proxy-provider updates with `--all` exclude `default` and virtual `Compatible` providers; rule-provider updates enumerate the rule provider inventory. Group `--all` excludes `GLOBAL` and known empty groups, and reports unknown membership separately.
+- `test nodes` addresses named eligible leaves, not policy groups. `--all` enumerates direct and configured provider member identities, retaining two different provider owners of a same-named member. An ambiguous unscoped name requires an explicit scope. `test group-members` is a separately requested manual fallback, deduplicating shared leaf identities and returning the owning `groups` array. Nested groups and Reject/RejectDrop/Block leaves are excluded rather than implicitly probed. `test provider-members` is explicitly scoped to one provider and uses the supplied test URL. None of these commands auto-fallback after a failed group/provider endpoint or add extra URLs.
+- `test groups` uses the existing verified-build, `keep-fixed=true` group endpoint, retaining the per-group samples. The concurrency bound of three is for outer Controller requests, not the Controller's internal group testing. All batches accept at most 1000 resources, execute no more than three items concurrently, never retry automatically, and preserve requested item order or deterministic inventory order. Cancellation stops starting new work; an unstarted item reports unknown.
+- JSON includes `items` with the explicit identity, `started`, `state`, per-item `data`, `evidence`, and `error`; `counts` and `excluded` describe the scope. Exit 0 means all item operations verified/accepted (group member samples remain individually visible), 4 takes precedence if any item outcome is unknown, 3 means every item is unsupported, otherwise any incomplete success exits 1. Mixed outcomes use `state: partial`. For individual probes a positive sample is verified, zero or the documented node-failure response is a measurement failure, and unexplained gateway errors/missing samples remain unknown. A group timeout does not fabricate failed member samples. Inspect item state and read back uncertain mutations before attempting a new command.

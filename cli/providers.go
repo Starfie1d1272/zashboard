@@ -13,13 +13,15 @@ import (
 
 const providersHelp = `zashboard providers proxies list
 zashboard providers proxies show PROVIDER [NODE]
-zashboard providers proxies update PROVIDER
+zashboard providers proxies update (PROVIDER [PROVIDER...] | --all)
 zashboard providers proxies healthcheck PROVIDER
 zashboard providers rules list
-zashboard providers rules update PROVIDER
+zashboard providers rules update (PROVIDER [PROVIDER...] | --all)
 
 Update reads back provider state. Healthcheck may probe every member of the named
-provider and uses its Controller configuration; no implicit all-provider probe.`
+provider and uses its Controller configuration; no implicit all-provider probe.
+Batch updates require explicit names or --all (proxy --all skips default/Compatible),
+run up to three requests concurrently, preserve per-item readback and never retry.`
 
 // Mihomo Stable, Alpha, and Smart serialize these as signed int64 fields.
 // A pointer keeps absent (unknown) distinct from an explicitly reported value.
@@ -214,6 +216,9 @@ func (a *application) providersCommand(ctx context.Context, args []string) resul
 	}
 	kind, action := args[0], args[1]
 	op := "providers " + kind + " " + action
+	if action == "update" && (len(args) > 3 || (len(args) == 3 && args[2] == "--all")) {
+		return a.providerUpdateBatch(ctx, op, kind, args[2:])
+	}
 	switch {
 	case action == "list" && len(args) == 2:
 	case action == "update" && len(args) == 3:

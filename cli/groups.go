@@ -164,6 +164,46 @@ func readPolicyGroup(ctx context.Context, c *controllerClient, name string) (pro
 	return g, e
 }
 
+func readProxyInventory(ctx context.Context, c *controllerClient) (map[string]proxyResource, *commandError) {
+	var data struct {
+		Proxies map[string]proxyResource `json:"proxies"`
+	}
+	if e := c.request(ctx, http.MethodGet, []string{"proxies"}, nil, nil, &data); e != nil {
+		return nil, e
+	}
+	if data.Proxies == nil {
+		return nil, unknown("invalid_response", "Controller did not return a proxy inventory")
+	}
+	for name, node := range data.Proxies {
+		if name == "" || node.Name != name || node.Type == "" {
+			return nil, unknown("invalid_response", "Controller returned an invalid proxy inventory entry")
+		}
+	}
+	return data.Proxies, nil
+}
+
+func readGroupInventory(ctx context.Context, c *controllerClient) (map[string]proxyResource, *commandError) {
+	var data struct {
+		Proxies json.RawMessage `json:"proxies"`
+	}
+	if e := c.request(ctx, http.MethodGet, []string{"group"}, nil, nil, &data); e != nil {
+		return nil, e
+	}
+	var groups []proxyResource
+	// Official empty list is null; an absent field or wrong shape is unknown.
+	if len(data.Proxies) == 0 || json.Unmarshal(data.Proxies, &groups) != nil {
+		return nil, unknown("invalid_response", "Controller did not return a policy group inventory")
+	}
+	out := make(map[string]proxyResource, len(groups))
+	for _, group := range groups {
+		if group.Name == "" || group.Type == "" || !group.group() || out[group.Name].Name != "" {
+			return nil, unknown("invalid_response", "Controller returned invalid or duplicate group inventory entries")
+		}
+		out[group.Name] = group
+	}
+	return out, nil
+}
+
 func proxyListResult(op, profile, kind string, values []proxyResource) result {
 	slices.SortFunc(values, func(a, b proxyResource) int { return strings.Compare(a.Name, b.Name) })
 	items := make([]string, 0, len(values))
@@ -199,25 +239,16 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 	}
 	defer c.http.CloseIdleConnections()
 	if args[0] == "list" {
-		var data struct {
-			Proxies json.RawMessage `json:"proxies"`
-		}
-		if e := c.request(ctx, http.MethodGet, []string{"group"}, nil, nil, &data); e != nil {
+		groups, e := readGroupInventory(ctx, c)
+		if e != nil {
 			if e.HTTPStatus == 404 {
 				e = unsupported("Controller does not expose the policy group list")
 			}
 			return failed(op, p.ID, e)
 		}
-		var groups []proxyResource
-		if len(data.Proxies) == 0 || json.Unmarshal(data.Proxies, &groups) != nil {
-			return failed(op, p.ID, unknown("invalid_response", "Controller did not return a policy group inventory"))
-		}
 		values := make([]proxyResource, 0, len(groups))
-		for _, node := range groups {
-			if node.Name == "" || node.Type == "" || !node.group() {
-				return failed(op, p.ID, unknown("invalid_response", "Controller returned an invalid policy group"))
-			}
-			values = append(values, node)
+		for _, group := range groups {
+			values = append(values, group)
 		}
 		return proxyListResult(op, p.ID, "groups", values)
 	}
@@ -312,21 +343,12 @@ func (a *application) nodesCommand(ctx context.Context, args []string) result {
 		}
 		return verified(op, p.ID, node, fmt.Sprintf("%q (%s)", node.Name, node.Type))
 	}
-	var data struct {
-		Proxies map[string]proxyResource `json:"proxies"`
-	}
-	e = c.request(ctx, http.MethodGet, []string{"proxies"}, nil, nil, &data)
+	proxies, e := readProxyInventory(ctx, c)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
-	if data.Proxies == nil {
-		return failed(op, p.ID, unknown("invalid_response", "Controller did not return a proxy inventory"))
-	}
-	values := make([]proxyResource, 0, len(data.Proxies))
-	for name, node := range data.Proxies {
-		if name != node.Name || node.Type == "" {
-			return failed(op, p.ID, unknown("invalid_response", "Controller returned an invalid proxy inventory entry"))
-		}
+	values := make([]proxyResource, 0, len(proxies))
+	for _, node := range proxies {
 		if !node.group() {
 			values = append(values, node)
 		}

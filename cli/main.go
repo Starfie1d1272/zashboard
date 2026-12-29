@@ -32,6 +32,7 @@ type commandError struct {
 	HTTPStatus int    `json:"httpStatus,omitempty"`
 	state      string
 	exit       int
+	probeReply string // matched bounded official error payload, never serialized
 }
 
 type result struct {

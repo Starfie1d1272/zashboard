@@ -14,7 +14,15 @@ const testHelp = `zashboard test node NODE --url URL [--probe-timeout 3s] [--exp
 zashboard test group GROUP --url URL [--probe-timeout 3s] [--expected 204]
 zashboard test provider PROVIDER NODE --url URL [--probe-timeout 3s] [--expected 204]
 zashboard test provider PROVIDER
+zashboard test nodes (NODE [NODE...] | --all) --url URL [--probe-timeout 3s] [--expected 204]
+zashboard test groups (GROUP [GROUP...] | --all) --url URL [--probe-timeout 3s] [--expected 204]
+zashboard test group-members (GROUP [GROUP...] | --all) --url URL [--probe-timeout 3s] [--expected 204]
+zashboard test provider-members PROVIDER (NODE [NODE...] | --all) --url URL [--probe-timeout 3s] [--expected 204]
 
+Batch scopes are explicit. Manual members test eligible leaf nodes, never silently
+fall back from a group/provider probe or switch a group selection. At most three
+outer Controller requests run concurrently; group endpoints can test their own
+members internally. Batch group --all skips GLOBAL and empty groups. No retries.
 A whole-provider test uses its configured health check and may probe every member.
 Group tests are supported on verified Controller builds and preserve fixed members.
 Use --timeout to set the CLI's separate Controller request deadline.`
@@ -59,7 +67,49 @@ func validExpectedStatus(s string) bool {
 	return true
 }
 
+type probeOptions struct {
+	url      string
+	timeout  time.Duration
+	expected string
+}
+
+func (o probeOptions) params() url.Values {
+	return url.Values{"url": {o.url}, "timeout": {strconv.FormatInt(o.timeout.Milliseconds(), 10)}, "expected": {o.expected}}
+}
+
+func (o probeOptions) data() map[string]any {
+	return map[string]any{"targetUrl": o.url, "probeTimeoutMs": o.timeout.Milliseconds(), "expected": o.expected}
+}
+
+func (a *application) parseProbeOptions(op string, flagArgs []string) (probeOptions, *commandError) {
+	fs := commandFlags(op)
+	targetURL := fs.String("url", "", "")
+	probeTimeout := fs.Duration("probe-timeout", 3*time.Second, "")
+	expected := fs.String("expected", "*", "")
+	if fs.Parse(flagArgs) != nil || fs.NArg() != 0 {
+		return probeOptions{}, usage(testHelp)
+	}
+	u, err := url.Parse(*targetURL)
+	if err != nil || len(*targetURL) > 2048 || u.Hostname() == "" || !oneOf(u.Scheme, "http", "https") ||
+		u.User != nil || strings.Contains(*targetURL, "#") || u.RawQuery != "" || u.ForceQuery {
+		return probeOptions{}, usage("Use --url with an HTTP or HTTPS URL without credentials, a query string, or a fragment")
+	}
+	if *probeTimeout < time.Millisecond || *probeTimeout > 30*time.Second || *probeTimeout%time.Millisecond != 0 {
+		return probeOptions{}, usage("--probe-timeout must be a whole number of milliseconds from 1ms to 30s")
+	}
+	if a.timeout <= *probeTimeout {
+		return probeOptions{}, usage("--timeout must be greater than --probe-timeout so the Controller can return the result")
+	}
+	if !validExpectedStatus(*expected) {
+		return probeOptions{}, usage("--expected must be * or HTTP status codes or ranges, such as 204 or 200/300-399")
+	}
+	return probeOptions{url: *targetURL, timeout: *probeTimeout, expected: *expected}, nil
+}
+
 func (a *application) testCommand(ctx context.Context, args []string) result {
+	if len(args) > 0 && oneOf(args[0], "nodes", "groups", "group-members", "provider-members") {
+		return a.probeBatch(ctx, args[0], args[1:])
+	}
 	if len(args) < 2 || !oneOf(args[0], "node", "group", "provider") || args[1] == "" {
 		return invalid("test", testHelp)
 	}
@@ -68,60 +118,47 @@ func (a *application) testCommand(ctx context.Context, args []string) result {
 	if scope == "provider" && len(args) == 2 {
 		return a.providerHealthcheck(ctx, op, name)
 	}
-	member := ""
+	provider, node := "", name
 	flagArgs := args[2:]
 	if scope == "provider" {
 		if len(flagArgs) == 0 || strings.HasPrefix(flagArgs[0], "--") || flagArgs[0] == "" {
 			return invalid(op, testHelp)
 		}
-		member, flagArgs = flagArgs[0], flagArgs[1:]
+		provider, node, flagArgs = name, flagArgs[0], flagArgs[1:]
 	}
-	fs := commandFlags(op)
-	targetURL := fs.String("url", "", "")
-	probeTimeout := fs.Duration("probe-timeout", 3*time.Second, "")
-	expected := fs.String("expected", "*", "")
-	if fs.Parse(flagArgs) != nil || fs.NArg() != 0 {
-		return invalid(op, testHelp)
-	}
-	u, err := url.Parse(*targetURL)
-	if err != nil || len(*targetURL) > 2048 || u.Hostname() == "" || !oneOf(u.Scheme, "http", "https") ||
-		u.User != nil || u.Fragment != "" || u.RawQuery != "" || u.ForceQuery {
-		return invalid(op, "Use --url with an HTTP or HTTPS URL without credentials, a query string, or a fragment")
-	}
-	if *probeTimeout < time.Millisecond || *probeTimeout > 30*time.Second || *probeTimeout%time.Millisecond != 0 {
-		return invalid(op, "--probe-timeout must be a whole number of milliseconds from 1ms to 30s")
-	}
-	if a.timeout <= *probeTimeout {
-		return invalid(op, "--timeout must be greater than --probe-timeout so the Controller can return the result")
-	}
-	if !validExpectedStatus(*expected) {
-		return invalid(op, "--expected must be * or HTTP status codes or ranges, such as 204 or 200/300-399")
+	o, e := a.parseProbeOptions(op, flagArgs)
+	if e != nil {
+		return failed(op, "", e)
 	}
 	p, c, e := a.target()
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
 	defer c.http.CloseIdleConnections()
-
-	params := url.Values{"url": {*targetURL}, "timeout": {strconv.FormatInt(probeTimeout.Milliseconds(), 10)}, "expected": {*expected}}
-	data := map[string]any{"targetUrl": *targetURL, "probeTimeoutMs": probeTimeout.Milliseconds(), "expected": *expected}
 	if scope == "group" {
-		return runGroupProbe(ctx, c, op, p.ID, name, params, data)
+		return runGroupProbe(ctx, c, op, p.ID, name, o.params(), o.data())
 	}
+	return runNodeProbe(ctx, c, op, p.ID, provider, node, o, false)
+}
 
-	node, detailPath, probePath, route := name, []string{"proxies", name}, []string{"proxies", name, "delay"}, "/proxies/{node}/delay"
-	if scope == "provider" {
-		node, detailPath = member, []string{"providers", "proxies", name, member}
-		probePath, route = []string{"providers", "proxies", name, member, "healthcheck"}, "/providers/proxies/{provider}/{node}/healthcheck"
-		data["provider"] = name
+func runNodeProbe(ctx context.Context, c *controllerClient, op, id, provider, node string, o probeOptions, leafOnly bool) result {
+	params, data := o.params(), o.data()
+	detailPath, probePath, route := []string{"proxies", node}, []string{"proxies", node, "delay"}, "/proxies/{node}/delay"
+	if provider != "" {
+		detailPath = []string{"providers", "proxies", provider, node}
+		probePath, route = []string{"providers", "proxies", provider, node, "healthcheck"}, "/providers/proxies/{provider}/{node}/healthcheck"
+		data["provider"] = provider
 	}
 	data["node"] = node
 	resource, e := readProxy(ctx, c, detailPath, node)
 	if e != nil {
-		return failed(op, p.ID, e)
+		return failed(op, id, e)
 	}
 	if resource.group() {
-		return failed(op, p.ID, failure("not_a_node", "The requested resource is a policy group; use test group GROUP"))
+		return failed(op, id, failure("not_a_node", "The requested resource is a policy group; use test group GROUP"))
+	}
+	if leafOnly && !latencyTestable(resource) {
+		return failed(op, id, unsupported("This node type is not eligible for latency testing"))
 	}
 	var response struct {
 		Delay *int `json:"delay"`
@@ -134,19 +171,28 @@ func (a *application) testCommand(ctx context.Context, args []string) result {
 		e = failure("test_failed", "Controller reported a failed delay test (0 ms)")
 	}
 	if e != nil {
-		if e.HTTPStatus == 503 || e.HTTPStatus == 504 {
+		if e.probeReply == "node_failure" || e.Code == "test_failed" {
 			data["sample"] = probeReading{State: "failed"}
-			e.Code, e.Message = "test_failed", "Controller could not complete the delay test successfully"
-		} else if e.state == "unknown" {
+			if e.probeReply == "node_failure" {
+				status := e.HTTPStatus
+				e = failure("test_failed", "Controller reported a node delay test failure")
+				e.HTTPStatus = status
+			}
+		} else {
 			data["sample"] = probeReading{State: "unknown"}
+			if e.HTTPStatus >= 500 {
+				status := e.HTTPStatus
+				e = unknown("probe_unconfirmed", "Controller or gateway returned an error without a verified node measurement")
+				e.HTTPStatus = status
+			}
 		}
-		r := failed(op, p.ID, e)
+		r := failed(op, id, e)
 		r.Data = data
 		r.Evidence = []readEvidence{{"GET", route, e.state}}
 		return r
 	}
 	data["sample"] = readProbeSample(*response.Delay)
-	r := verified(op, p.ID, data, fmt.Sprintf("%q: %d ms", node, *response.Delay))
+	r := verified(op, id, data, fmt.Sprintf("%q: %d ms", node, *response.Delay))
 	r.Evidence = []readEvidence{{"GET", route, "verified"}}
 	return r
 }
@@ -171,6 +217,14 @@ func runGroupProbe(ctx context.Context, c *controllerClient, op, id, name string
 	var delays map[string]int
 	e = c.request(ctx, http.MethodGet, []string{"group", name, "delay"}, params, nil, &delays)
 	if e != nil {
+		if e.HTTPStatus >= 500 {
+			status, reply := e.HTTPStatus, e.probeReply
+			e = unknown("probe_unconfirmed", "Controller or gateway returned an error without verified group measurements")
+			if reply == "group_no_samples" {
+				e = unknown("sample_missing", "Controller reported that no group member supplied a delay sample")
+			}
+			e.HTTPStatus = status
+		}
 		r := failed(op, id, e)
 		r.Data, r.Evidence = data, []readEvidence{{"GET", route, e.state}}
 		return r
