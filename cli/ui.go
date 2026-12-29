@@ -50,8 +50,8 @@ func (a *application) uiCommand(ctx context.Context, args []string) result {
 	if !oneOf(args[0], "serve", "export") {
 		return invalid("ui", uiHelp)
 	}
-	if a.profileID != "" {
-		return invalid(op, "Local UI serving/export does not select a Controller profile")
+	if a.profileID != "" && args[0] == "export" {
+		return invalid(op, "UI export does not select a Controller profile")
 	}
 	if args[0] == "export" {
 		if len(args) != 2 {

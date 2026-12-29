@@ -6,7 +6,9 @@ import signal
 import subprocess
 import sys
 from tempfile import TemporaryDirectory
-from urllib.request import urlopen
+from urllib.request import Request, urlopen
+from urllib.parse import urlsplit
+from urllib.error import HTTPError
 
 binary, dist = map(Path, sys.argv[1:])
 with TemporaryDirectory() as tmp:
@@ -34,4 +36,44 @@ with TemporaryDirectory() as tmp:
         else:
             p.terminate()
             p.wait(timeout=5)
-print("Full UI exact export, loopback serve, and asset bytes verified")
+# Exercise the actual binary profile exchange even when Chrome is not available.
+# Durable browser storage and acknowledgement are additionally tested by CDP.
+if os.name == "posix":
+    with TemporaryDirectory() as tmp:
+        env = {**os.environ, "ZASHBOARD_CONFIG_DIR": str(Path(tmp).resolve() / "state"),
+               "ZS_BOOTSTRAP_TOKEN": "synthetic-long-term-secret"}
+        endpoint = "http://127.0.0.1:19999"
+        subprocess.run([str(binary.resolve()), "profile", "add", "fixture", "--url", endpoint,
+                        "--token-env", "ZS_BOOTSTRAP_TOKEN"], env=env, check=True, capture_output=True)
+        p = subprocess.Popen([str(binary.resolve()), "--json", "--profile", "fixture", "ui", "serve"],
+                             env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            ready = json.loads(p.stdout.readline())
+            launch = urlsplit(ready["data"]["url"])
+            assert ready["profile"] == "fixture" and env["ZS_BOOTSTRAP_TOKEN"] not in ready["data"]["url"]
+            nonce = launch.fragment.removeprefix("zashboard-bootstrap=")
+            assert len(nonce) == 64
+            origin = f"{launch.scheme}://{launch.netloc}"
+            def post(path, from_origin=origin, expected=200):
+                req = Request(origin + path, data=json.dumps({"nonce": nonce}).encode(),
+                              headers={"Origin": from_origin, "Content-Type": "application/json"})
+                try:
+                    with urlopen(req, timeout=3) as response:
+                        assert response.status == expected
+                        return response.read()
+                except HTTPError as error:
+                    assert error.code == expected
+                    assert env["ZS_BOOTSTRAP_TOKEN"].encode() not in error.read()
+            post("/.zashboard/bootstrap", "http://foreign.invalid", 403)
+            result = json.loads(post("/.zashboard/bootstrap"))
+            assert result == {"id": "fixture", "url": endpoint, "secret": env["ZS_BOOTSTRAP_TOKEN"]}
+            post("/.zashboard/bootstrap", expected=409)
+            post("/.zashboard/bootstrap/ack", expected=204)
+            assert json.loads(p.stdout.readline())["data"]["kind"] == "bootstrap_ack"
+        finally:
+            p.send_signal(signal.SIGINT)
+            out, err = p.communicate(timeout=5)
+            assert p.returncode == 0, err
+            assert json.loads(out)["data"]["bootstrapAcknowledged"] is True
+            assert env["ZS_BOOTSTRAP_TOKEN"] not in out + err
+print("Full UI exact export, loopback serve, asset bytes, and one-time profile exchange verified")
