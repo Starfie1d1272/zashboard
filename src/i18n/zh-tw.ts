@@ -476,6 +476,8 @@ const zhTW: LANG_MESSAGE = {
   addBackend: '新增後端',
   manageBackends: '管理後端',
   noBackendYet: '還沒有後端',
+  nativeLaunchImportFailed: '本機設定匯入未完成，請從 CLI 開啟新的啟動連結。',
+  nativeLaunchAckFailed: '設定已儲存，CLI 確認回執尚未送達。',
   backendConnectionFailed: '後端連接失敗，請檢查配置資訊',
   backendConfigSaved: '後端配置儲存成功',
   saveFailed: '儲存失敗',

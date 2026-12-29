@@ -492,6 +492,9 @@ const ru: LANG_MESSAGE = {
   addBackend: 'Добавить бэкенд',
   manageBackends: 'Управление бэкендами',
   noBackendYet: 'Бэкендов пока нет',
+  nativeLaunchImportFailed:
+    'Не удалось импортировать локальный профиль. Откройте новую ссылку из CLI.',
+  nativeLaunchAckFailed: 'Профиль сохранён, но подтверждение не отправлено в CLI.',
   backendConnectionFailed: 'Не удалось подключиться к бэкенду, проверьте конфигурацию',
   backendConfigSaved: 'Конфигурация бэкенда успешно сохранена',
   saveFailed: 'Не удалось сохранить',

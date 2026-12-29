@@ -489,6 +489,9 @@ const en = {
   addBackend: 'Add backend',
   manageBackends: 'Manage backends',
   noBackendYet: 'No backend yet',
+  nativeLaunchImportFailed:
+    'Could not import the local profile. Open a new launch link from the CLI.',
+  nativeLaunchAckFailed: 'The profile is saved, but the CLI receipt could not be sent.',
   backendConnectionFailed: 'Backend connection failed. Please check your configuration.',
   backendConfigSaved: 'Backend configuration saved successfully',
   saveFailed: 'Save failed',
