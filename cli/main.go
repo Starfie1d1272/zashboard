@@ -340,6 +340,7 @@ func (a *application) run(ctx context.Context, args []string) int {
 }
 
 func main() {
+	recorder.SetProductBuild(buildVersion, buildCommit)
 	if isRecorderAlias(os.Args[0]) {
 		if err := recorder.Run(os.Args[1:], os.Stdout); err != nil {
 			fmt.Fprintln(os.Stderr, "zashboard-recorder:", err)

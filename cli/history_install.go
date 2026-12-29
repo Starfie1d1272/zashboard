@@ -134,7 +134,7 @@ func (a *application) historyInstall(_ context.Context, args []string) result {
 	}
 	var metadata struct {
 		Protocol int    `json:"protocolVersion"`
-		Revision string `json:"vcs.revision"`
+		Revision string `json:"productCommit"`
 	}
 	info, err := exec.Command(candidate, "version", "--json").Output()
 	if err != nil || json.Unmarshal(info, &metadata) != nil || metadata.Protocol != 1 || metadata.Revision != buildCommit {

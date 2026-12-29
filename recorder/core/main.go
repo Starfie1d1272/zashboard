@@ -292,8 +292,19 @@ Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collect
 		return errors.New("unknown command")
 	}
 }
+
+var productVersion, productCommit string
+
+// SetProductBuild attaches the unified executable's exact version identity.
+// The standalone legacy wrapper leaves these values empty.
+func SetProductBuild(version, commit string) { productVersion, productCommit = version, commit }
+
 func buildMetadata() Data {
 	d := Data{"version": "1.0.0", "protocolVersion": 1}
+	if productVersion != "" && productCommit != "" {
+		d["productVersion"] = productVersion
+		d["productCommit"] = productCommit
+	}
 	if info, ok := debug.ReadBuildInfo(); ok {
 		for _, v := range info.Settings {
 			switch v.Key {
