@@ -1,7 +1,7 @@
 // 启动一次性的 headless Chrome:用临时 user-data-dir,跑完就删,不碰用户自己的浏览器配置。
 import { spawn } from 'node:child_process'
 import { existsSync } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { sleep } from './cdp.mjs'
@@ -28,14 +28,15 @@ const resolveChrome = () => {
   )
 }
 
-export const launchChrome = async ({ port = 9222, headless = true, args = [] } = {}) => {
+export const launchChrome = async ({ headless = true, args = [] } = {}) => {
   const binary = resolveChrome()
   const userDataDir = await mkdtemp(join(tmpdir(), 'zashboard-perf-'))
   const child = spawn(
     binary,
     [
       headless ? '--headless=new' : '',
-      `--remote-debugging-port=${port}`,
+      '--remote-debugging-port=0',
+      '--remote-debugging-address=127.0.0.1',
       `--user-data-dir=${userDataDir}`,
       '--no-first-run',
       '--no-default-browser-check',
@@ -47,32 +48,69 @@ export const launchChrome = async ({ port = 9222, headless = true, args = [] } =
       ...args,
       'about:blank',
     ].filter(Boolean),
-    { stdio: 'ignore' },
+    { stdio: ['ignore', 'ignore', 'pipe'] },
   )
 
-  for (let i = 0; i < 100; i++) {
-    try {
-      await fetch(`http://127.0.0.1:${port}/json/version`)
-      return {
-        async close() {
-          // 等进程真的退出再删 user-data-dir,否则 Chrome 还在写文件,rmdir 会 ENOTEMPTY;
-          // 但进程可能已经自己没了,所以既要判断 exitCode,也要留个超时兜底,不能干等。
-          if (child.exitCode === null) {
-            const exited = new Promise((resolve) => child.once('exit', resolve))
+  let stderr = ''
+  let spawnError
+  child.stderr.setEncoding('utf8')
+  child.stderr.on('data', (data) => (stderr = (stderr + data).slice(-4096)))
+  child.on('error', (error) => (spawnError = error))
 
-            child.kill()
-            await Promise.race([exited, sleep(3000)])
-          }
-
-          await rm(userDataDir, { recursive: true, force: true }).catch(() => {})
-        },
-      }
-    } catch {
-      await sleep(100)
+  const close = async () => {
+    if (child.pid && child.exitCode === null && child.signalCode === null) {
+      const exited = new Promise((resolve) => child.once('exit', resolve))
+      child.kill()
+      await Promise.race([exited, sleep(3000)])
     }
+    await rm(userDataDir, { recursive: true, force: true })
   }
 
-  child.kill()
-  await rm(userDataDir, { recursive: true, force: true })
-  throw new Error(`Chrome 起来了但 ${port} 端口的调试接口没响应`)
+  // Let Chrome bind the actual port rather than releasing a reserved port
+  // before spawn. This file belongs to this isolated browser profile.
+  const deadline = Date.now() + 10000
+  let lastError
+  try {
+    while (Date.now() < deadline) {
+      if (spawnError) throw spawnError
+      if (child.exitCode !== null || child.signalCode !== null) {
+        throw new Error(`Chrome exited (code=${child.exitCode}, signal=${child.signalCode})`)
+      }
+      try {
+        const [portText, browserPath] = (
+          await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')
+        )
+          .trim()
+          .split('\n')
+        const port = Number(portText)
+        if (
+          !Number.isInteger(port) ||
+          port < 1 ||
+          port > 65535 ||
+          !browserPath?.startsWith('/devtools/browser/')
+        ) {
+          throw new Error('Chrome did not report a valid DevTools endpoint')
+        }
+        const response = await fetch(`http://127.0.0.1:${port}/json/version`, {
+          signal: AbortSignal.timeout(Math.max(1, Math.min(500, deadline - Date.now()))),
+        })
+        if (!response.ok) throw new Error(`DevTools returned HTTP ${response.status}`)
+        const { webSocketDebuggerUrl } = await response.json()
+        if (new URL(webSocketDebuggerUrl).pathname !== browserPath) {
+          throw new Error('DevTools endpoint does not belong to the launched browser')
+        }
+        return { port, close }
+      } catch (error) {
+        lastError = error
+        await sleep(100)
+      }
+    }
+    throw new Error(`Chrome DevTools startup timed out: ${lastError?.message || 'no endpoint'}`)
+  } catch (error) {
+    await close()
+    throw new Error(
+      `${error.message} (${binary})\nChrome stderr (last 4096 chars):\n${stderr || '(empty)'}`,
+      { cause: error },
+    )
+  }
 }

@@ -382,9 +382,8 @@ try {
     'Real Recorder is ready',
   )
   const url = await start('fixture')
-  const debuggingPort = await findFreePort()
-  chrome = await launchChrome({ port: debuggingPort })
-  browser = await connectBrowser(debuggingPort)
+  chrome = await launchChrome()
+  browser = await connectBrowser(chrome.port)
   page = await browser.newPage()
   await watchAuth()
 

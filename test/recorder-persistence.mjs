@@ -5,7 +5,6 @@ import { createServer } from 'node:http'
 import { join } from 'node:path'
 import { connectBrowser, waitFor } from './lib/cdp.mjs'
 import { launchChrome } from './lib/chrome.mjs'
-import { findFreePort } from './lib/ports.mjs'
 import { serveDirectory } from './lib/static-server.mjs'
 import { createMockServer } from './mock-server.mjs'
 
@@ -189,9 +188,8 @@ const scenario = async (mode) => {
   let baseUrl
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   baseUrl = 'http://127.0.0.1:' + server.address().port
-  const port = await findFreePort()
-  const chrome = await launchChrome({ port })
-  const browser = await connectBrowser(port)
+  const chrome = await launchChrome()
+  const browser = await connectBrowser(chrome.port)
   let page
   try {
     page = await browser.newPage()
