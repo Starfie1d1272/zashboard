@@ -29,9 +29,9 @@ def controller(version, *, secret=None, redirect=None):
                 self.send_error(404)
                 return
             payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
-            assert payload == {'name': 'second'}
+            assert payload in ({'name': 'first'}, {'name': 'second'})
             self.server.selected = payload['name']
-            self.send_response(204)
+            self.send_response(500 if payload['name'] == 'first' else 204)
             self.end_headers()
 
         def do_GET(self):
@@ -158,6 +158,11 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     changed = invoke('groups', 'select', 'fixture', 'second', '--profile', 'a')
     assert changed['state'] == 'verified' and changed['data']['trafficRouteVerified'] is False
     assert invoke('groups', 'show', 'fixture', '--profile', 'a')['data']['now'] == 'second'
+    writes_before = first.count(('/controller/proxies/fixture', f'Bearer {TOKEN}'))
+    uncertain = invoke('groups', 'select', 'fixture', 'first', '--profile', 'a', expect=4)
+    assert uncertain['state'] == 'unknown' and uncertain['error']['httpStatus'] == 500
+    assert first.count(('/controller/proxies/fixture', f'Bearer {TOKEN}')) == writes_before + 1
+    assert invoke('groups', 'show', 'fixture', '--profile', 'a')['data']['now'] == 'first'
     assert invoke('nodes', 'list', '--profile', 'a')['state'] == 'verified'
     assert invoke('rules', 'list', '--profile', 'a')['state'] == 'verified'
     assert invoke('connections', 'list', '--profile', 'a')['state'] == 'verified'
