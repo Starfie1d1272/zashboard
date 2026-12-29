@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -18,7 +17,7 @@ import (
 
 func runtimeFixture(t *testing.T, p profile, out *bytes.Buffer) *application {
 	t.Helper()
-	t.Setenv("ZASHBOARD_CONFIG_DIR", filepath.Join(t.TempDir(), "state"))
+	t.Setenv("ZASHBOARD_CONFIG_DIR", isolatedTestState(t))
 	s, e := localStore()
 	if e != nil {
 		t.Fatal(e.Message)

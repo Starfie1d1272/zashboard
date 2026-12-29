@@ -6,7 +6,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync/atomic"
@@ -16,7 +15,7 @@ import (
 
 func maintenanceFixture(t *testing.T, h http.HandlerFunc) *application {
 	t.Helper()
-	t.Setenv("ZASHBOARD_CONFIG_DIR", filepath.Join(t.TempDir(), "config"))
+	t.Setenv("ZASHBOARD_CONFIG_DIR", isolatedTestState(t))
 	t.Setenv("ZASHBOARD_TEST_MAINT_TOKEN", "private-controller-token")
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer private-controller-token" {

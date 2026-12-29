@@ -15,7 +15,7 @@ func proxyFixture(t *testing.T, handler http.HandlerFunc) *application {
 	t.Helper()
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
-	t.Setenv("ZASHBOARD_CONFIG_DIR", t.TempDir()+"/state")
+	t.Setenv("ZASHBOARD_CONFIG_DIR", isolatedTestState(t))
 	a := &application{timeout: 5 * time.Second}
 	r := a.profileCommand([]string{"add", "fixture", "--url", server.URL, "--no-auth"})
 	if r.Error != nil {
