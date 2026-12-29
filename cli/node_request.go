@@ -207,6 +207,22 @@ func startLocalRequestCore(ctx context.Context, dir, binary string, source selec
 			if client.request(readyCtx, http.MethodGet, []string{"configs"}, nil, nil, &actual) == nil && actual.MixedPort == proxyPort && actual.Mode == "rule" && !actual.AllowLAN {
 				group, ge := readPolicyGroup(readyCtx, client, requestGroupName)
 				if ge == nil && group.Type == "Selector" && group.All != nil && len(*group.All) == 1 && (*group.All)[0] == source.Node && group.Now != nil && *group.Now == source.Node && group.EmptyFallback != nil && *group.EmptyFallback == "REJECT" {
+					// The parser may apply a dialer from the selected cached node itself.
+					// Verify the isolated adapter, not merely its selector membership.
+					path := []string{"proxies", source.Node}
+					if source.Provider != "" {
+						path = []string{"providers", "proxies", "request-provider", source.Node}
+					}
+					var adapter struct {
+						Name        string  `json:"name"`
+						DialerProxy *string `json:"dialer-proxy"`
+					}
+					if er := client.request(readyCtx, http.MethodGet, path, nil, nil, &adapter); er != nil || adapter.Name != source.Node || adapter.DialerProxy == nil {
+						return c, unknown("node_not_pinned", "Could not verify the selected adapter's dialer dependency; no target request was made")
+					}
+					if *adapter.DialerProxy != "" {
+						return c, unsupported("The selected cached node depends on another dialer-proxy; no target request was made")
+					}
 					c.version = v.Version
 					return c, nil
 				}

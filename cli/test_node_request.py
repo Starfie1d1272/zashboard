@@ -119,7 +119,7 @@ try:
                 state.rmdir()
             config = root / "config.yaml"
             cache = root / "cached.yaml"
-            cache.write_text(json.dumps({"proxies": [node("cached-a", servers[1]), node("cached-b", servers[2])]}), encoding="utf-8")
+            cache.write_text(json.dumps({"proxies": [node("cached-a", servers[1]), node("cached-b", servers[2]), {**node("chained", servers[2]), "dialer-proxy": "other-dialer"}]}), encoding="utf-8")
             config.write_text(json.dumps({"proxies": [node("inline-a", servers[1]), node("inline-b", servers[2])],
                 "proxy-providers": {"cached": {"type": "file", "path": "cached.yaml", "health-check": {"enable": True, "url": "http://127.0.0.1:1/forbidden"}}}}), encoding="utf-8")
             original = config.read_bytes(), cache.read_bytes()
@@ -144,6 +144,8 @@ try:
             assert result["data"]["routeEvidence"] == "observed", result
             assert hashlib.sha256(output.read_bytes()).hexdigest() == SHA
             count_before = counts.copy()
+            result = run("request", "chained", "/fixture", "--provider", "cached", success=False)
+            assert counts == count_before, result
             result = run("download", "cached-b", "/fixture", "--provider", "cached", "--output", str(output), success=False)
             assert result["error"]["code"] == "output_exists" and counts == count_before
             limited = root / "limited.bin"
