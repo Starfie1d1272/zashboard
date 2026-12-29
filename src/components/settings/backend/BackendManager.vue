@@ -50,6 +50,9 @@
                   class="text-base-content/50 w-full truncate text-xs"
                 >
                   {{ getHostFromBackend(element) }}
+                  <span v-if="isNativeBackend(element.uuid)">
+                    · {{ $t('nativeLaunchTemporary') }}</span
+                  >
                 </span>
               </span>
               <span
@@ -60,6 +63,7 @@
               </span>
             </button>
             <button
+              v-if="!isNativeBackend(element.uuid)"
               class="btn btn-circle btn-ghost btn-xs text-base-content/40 hover:text-base-content"
               :aria-label="$t('editBackend')"
               @click="openEdit(element.uuid)"
@@ -142,6 +146,7 @@ import {
   backendManagerView,
   closeBackendManager,
   openBackendManager,
+  isNativeBackend,
   removeBackend,
   setActiveBackend,
   updateBackend,

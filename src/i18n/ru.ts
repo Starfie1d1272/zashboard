@@ -494,7 +494,8 @@ const ru: LANG_MESSAGE = {
   noBackendYet: 'Бэкендов пока нет',
   nativeLaunchImportFailed:
     'Не удалось импортировать локальный профиль. Откройте новую ссылку из CLI.',
-  nativeLaunchAckFailed: 'Профиль сохранён, но подтверждение не отправлено в CLI.',
+  nativeLaunchAckFailed: 'Временное подключение активно, но CLI не подтвердил получение ответа.',
+  nativeLaunchTemporary: 'Временное подключение CLI',
   backendConnectionFailed: 'Не удалось подключиться к бэкенду, проверьте конфигурацию',
   backendConfigSaved: 'Конфигурация бэкенда успешно сохранена',
   saveFailed: 'Не удалось сохранить',

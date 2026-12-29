@@ -42,6 +42,7 @@
             {{ isRetrying ? $t('backendConnecting') : $t('retry') }}
           </button>
           <button
+            v-if="!isNativeBackend(activeUuid)"
             class="btn btn-sm flex-1"
             @click="editActiveBackend"
           >
@@ -100,6 +101,7 @@ import { getBackendProbeUrl, getLabelFromBackend } from '@/helper/utils'
 import {
   activeBackend,
   activeUuid,
+  isNativeBackend,
   backendList,
   backendManagerView,
   openBackendManager,

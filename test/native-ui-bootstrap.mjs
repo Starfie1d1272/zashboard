@@ -1,4 +1,4 @@
-// Real Full CLI -> embedded browser UI -> durable browser binding -> CLI receipt.
+// Real Full CLI -> embedded browser UI -> temporary browser session -> CLI receipt.
 import assert from 'node:assert/strict'
 import { execFile, spawn } from 'node:child_process'
 import { once } from 'node:events'
@@ -64,20 +64,63 @@ const stop = async () => {
 }
 const readStored = async () =>
   page.evaluateJson(`JSON.stringify({
-  list: JSON.parse(localStorage.getItem('setup/api-list') || '[]'),
-  active: localStorage.getItem('setup/active-uuid'),
-  hash: location.hash,
-})`)
-const routingReady = async () =>
+    list: JSON.parse(localStorage.getItem('setup/api-list') || '[]'),
+    active: localStorage.getItem('setup/active-uuid'),
+    session: sessionStorage.getItem('zashboard/native-session'),
+    hash: location.hash,
+    href: location.href,
+    persisted: JSON.stringify([Object.entries(localStorage), Object.entries(sessionStorage)]),
+  })`)
+const evaluateWhenReady = async (expression) => {
+  try {
+    return await page.evaluate(expression)
+  } catch {
+    return false // A navigation can invalidate the previous document in CDP.
+  }
+}
+const routingReady = async (label) =>
   assert.notEqual(
     await waitFor(
       () =>
-        page.evaluate('location.hash === "#/proxies" && !!document.querySelector("#app-content")'),
+        evaluateWhenReady(
+          `location.hash === '#/proxies' && document.title.startsWith(${JSON.stringify(label + ' |')}) && !!document.querySelector('#app-content')`,
+        ),
       { timeout: 15000 },
     ),
     null,
-    'Dashboard did not open automatically',
+    'Expected dashboard profile did not open automatically',
   )
+const confirmAuth = async () =>
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady('window.__fixtureHasNativeAuth === true')),
+    null,
+    'Browser did not issue an authorized Controller request',
+  )
+const assertNoStoredCredential = (state) => {
+  assert.ok(
+    !state.persisted.includes(secret) && !state.persisted.includes(other),
+    'Controller credential was written to browser storage',
+  )
+  assert.ok(
+    !state.href.includes(secret) &&
+      !state.href.includes(other) &&
+      (!state.session || !state.href.includes(state.session)),
+    'Native credential or session handle appeared in page URL',
+  )
+  assert.equal(state.active, 'existing')
+  assert.equal(state.list.length, 1)
+  assert.equal(state.list[0].operationHistoryBinding, 'existing-history')
+}
+const watchAuth = async () =>
+  page.call('Page.addScriptToEvaluateOnNewDocument', {
+    source: `window.__fixtureHasNativeAuth = false;
+      window.__fixtureDocument = crypto.randomUUID();
+      const original = XMLHttpRequest.prototype.setRequestHeader;
+      XMLHttpRequest.prototype.setRequestHeader = function(key, value) {
+        if (key.toLowerCase() === 'authorization' && value === ${JSON.stringify('Bearer ' + secret)}) window.__fixtureHasNativeAuth = true;
+        return original.call(this, key, value);
+      };`,
+  })
 
 try {
   await cli(['profile', 'add', 'fixture', '--url', mock.url, '--token-env', 'BOOTSTRAP_TEST_TOKEN'])
@@ -87,8 +130,8 @@ try {
   chrome = await launchChrome({ port: debuggingPort })
   browser = await connectBrowser(debuggingPort)
   page = await browser.newPage()
+  await watchAuth()
 
-  // Preserve unrelated existing browser state and activate only the explicit launch.
   const existing = {
     uuid: 'existing',
     type: 'clash',
@@ -100,57 +143,79 @@ try {
     label: 'Existing',
     operationHistoryBinding: 'existing-history',
   }
-  await page.call('Page.addScriptToEvaluateOnNewDocument', {
+  const seed = await page.call('Page.addScriptToEvaluateOnNewDocument', {
     source: `localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([existing]))});
       localStorage.setItem('setup/active-uuid', 'existing');`,
   })
   await page.goto(url)
-  const acknowledgement = await expectEvent('bootstrap_ack')
-  assert.equal(acknowledgement.profile, 'fixture')
-  await routingReady()
+  assert.equal((await expectEvent('bootstrap_ack')).profile, 'fixture')
+  await routingReady('fixture')
+  await confirmAuth()
   const stored = await readStored()
-  assert.equal(stored.list.length, 2)
-  assert.equal(stored.list[0].uuid, 'existing')
-  assert.equal(stored.list[0].operationHistoryBinding, 'existing-history')
-  assert.equal(stored.list[0].password, '')
-  const bound = stored.list.find((item) => item.uuid === stored.active)
-  assert.ok(bound?.password === secret, 'Authorized binding did not persist')
+  assertNoStoredCredential(stored)
+  assert.match(stored.session, /^[a-f0-9]{64}$/)
+  assert.notEqual(stored.session, new URL(url).hash.split('=')[1])
   assert.ok(!stored.hash.includes('zashboard-bootstrap'))
-  await page.close()
+  await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier })
+
+  // A real same-tab reload reauthorizes from the running server. A new tab
+  // must not get a persisted Controller credential from the temporary origin.
+  const firstDocument = await page.evaluate('window.__fixtureDocument')
+  await page.reload()
+  assert.notEqual(
+    await waitFor(() =>
+      evaluateWhenReady(
+        `Boolean(window.__fixtureDocument) && window.__fixtureDocument !== ${JSON.stringify(firstDocument)}`,
+      ),
+    ),
+    null,
+    'Browser did not reload',
+  )
+  await routingReady('fixture')
+  await confirmAuth()
+  const reloaded = await readStored()
+  assertNoStoredCredential(reloaded)
+  assert.equal(reloaded.session, stored.session)
+  const originalPage = page
   page = await browser.newPage()
   await page.goto(new URL(url).origin + '/')
-  await routingReady()
-  assert.equal(
-    (await readStored()).active,
-    stored.active,
-    'Binding did not persist across reopened tab',
-  )
+  await routingReady('Existing')
+  const fresh = await readStored()
+  assertNoStoredCredential(fresh)
+  assert.equal(fresh.session, null)
   await page.close()
+  page = originalPage
   await stop()
   console.log(
-    'PASS: Full CLI received durable browser acknowledgement; existing and reopened state preserved',
+    'PASS: authorized native runtime, same-tab reload, no bearer in storage, ordinary profile unchanged',
   )
 
-  // A failed active-profile commit after the list write must not emit an ACK.
-  // The same browser origin retains the prior authorized profile.
+  // Reuse the same port with a different CLI profile; the former tab's handle
+  // is invalid on the new server. It must not receive the new profile.
   const blocked = await start('other')
+  await page.reload()
+  await routingReady('Existing')
+  const expired = await readStored()
+  assertNoStoredCredential(expired)
+  assert.equal(expired.session, null)
+  assert.equal(await page.evaluate('window.__fixtureHasNativeAuth'), false)
+  assert.ok(!events.some((e) => e.data?.kind === 'bootstrap_ack'))
+  await page.close()
+
+  // If sessionStorage fails, do not activate a native Controller or emit ACK.
   page = await browser.newPage()
   await page.call('Page.addScriptToEvaluateOnNewDocument', {
     source: `const write = Storage.prototype.setItem;
       Storage.prototype.setItem = function(key, value) {
-        if (key === 'setup/active-uuid') throw new DOMException('synthetic storage block', 'QuotaExceededError');
+        if (this === sessionStorage && key === 'zashboard/native-session') throw new DOMException('synthetic storage block', 'QuotaExceededError');
         return write.call(this, key, value);
       };`,
   })
   await page.goto(blocked)
-  await routingReady()
+  await routingReady('Existing')
   const after = await readStored()
-  assert.equal(after.active, stored.active)
-  assert.equal(after.list.length, 2)
-  assert.ok(
-    !after.list.some((item) => item.password === other),
-    'Failed import unexpectedly altered profiles',
-  )
+  assertNoStoredCredential(after)
+  assert.equal(after.session, null)
   await stop()
   assert.equal(
     events.some((e) => e.data?.kind === 'bootstrap_ack'),
@@ -158,7 +223,7 @@ try {
   )
   assert.equal(events.find((e) => e.data?.kind === 'summary')?.data.bootstrapAcknowledged, false)
   console.log(
-    'PASS: failed browser storage commit leaves prior binding intact and produces no acknowledgement',
+    'PASS: restarted server rejects stale handle, blocked session storage produces no acknowledgement',
   )
 } finally {
   await page?.close().catch(() => {})
