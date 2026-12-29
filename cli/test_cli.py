@@ -49,8 +49,9 @@ def controller(version, *, secret=None, redirect=None):
             thread.join()
 
 
-with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
-    env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(Path(tmp) / 'state'), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
+temp_parent = os.environ['LOCALAPPDATA'] if os.name == 'nt' else None
+with TemporaryDirectory(dir=temp_parent) as tmp, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
+    env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(Path(tmp).resolve() / 'state'), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
 
     def invoke(*args, expect=0, override=None, structured=True, stdin=None):
         p = subprocess.run([BINARY, *(['--json'] if structured else []), *args],
@@ -66,6 +67,14 @@ with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), 
         return p.stdout, p.stderr
 
     assert invoke('version')['data']['commit'] not in ('', 'unknown')
+    assert 'ZASHBOARD_CONFIG_DIR' in invoke('--help')['data']['help']
+    assert 'ZASHBOARD_FEEDBACK_HINT=0' in invoke('--help')['data']['help']
+    assert 'other.' in invoke('feedback', 'add', '--help')['data']['help']
+    assert 'accepted, partial.' in invoke('feedback', 'add', '--help')['data']['help']
+    assert invoke('status', '--timeout', 'bad', expect=2)['error']['code'] == 'usage'
+    proc = subprocess.run([BINARY, 'status', '--timeout', 'bad', '--json'], env=env,
+                          capture_output=True, text=True, encoding='utf-8', timeout=10)
+    assert proc.returncode == 2 and not proc.stderr and json.loads(proc.stdout)['error']['code'] == 'usage'
     invoke('profile', 'add', 'a', '--url', f'{a}/controller', '--token-env', 'ZS_TEST_TOKEN')
     invoke('profile', 'add', 'b', '--url', b)
     assert invoke('status', expect=1)['error']['code'] == 'profile_required'
@@ -78,6 +87,12 @@ with TemporaryDirectory() as tmp, controller('vA', secret=TOKEN) as (a, first), 
         'family': 'mihomo-smart', 'reachable': True, 'version': 'alpha-smart-abcdef0'}
     assert first[-1] == ('/controller/version', f'Bearer {TOKEN}')
     assert second == [('/version', None)]
+    if os.name != 'nt':
+        state = Path(env['ZASHBOARD_CONFIG_DIR'])
+        state.chmod(0o777)
+        assert invoke('status', '--profile', 'a', expect=1)['error']['code'] == 'invalid_local_state'
+        state.chmod(0o700)
+        assert len(first) == 2
     invoke('profile', 'edit', 'a', '--url', b, expect=2)
     assert invoke('profile', 'show', 'a')['data']['endpoint'] == f'{a}/controller'
     invoke('profile', 'use', 'a')

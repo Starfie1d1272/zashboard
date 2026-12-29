@@ -16,7 +16,7 @@ cli/build.sh /tmp/zashboard development
 
 Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The client does not follow redirects or send requests through environment proxies.
 
-Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
+Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the OS account's LocalAppData. Other users must not be able to modify it. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
 
 ## Output contract
 

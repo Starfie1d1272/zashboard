@@ -101,6 +101,16 @@ func (a *application) parse(args []string) ([]string, *commandError) {
 	a.timeout = 5 * time.Second
 	var rest []string
 	seen := map[string]bool{}
+	// Determine output mode before reporting any usage errors. The -- delimiter ends options.
+	for _, arg := range args {
+		if arg == "--" {
+			break
+		}
+		if arg == "--json" {
+			a.asJSON = true
+			break
+		}
+	}
 	for i := 0; i < len(args); i++ {
 		arg := args[i]
 		if arg == "--" {
@@ -157,6 +167,8 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   version                               Print product version and build identity
 
 Select a target with --profile ID or profile use ID. No target is selected automatically.
+ZASHBOARD_CONFIG_DIR selects an isolated private state directory; on Windows use a path under LocalAppData.
+ZASHBOARD_FEEDBACK_HINT=0 hides development hints.
 Use zashboard COMMAND --help for arguments.`
 
 var help = map[string]string{
@@ -167,7 +179,8 @@ zashboard profile edit ID [--url URL | --socket PATH | --pipe PATH] [--token-env
 zashboard profile remove ID
 zashboard profile use ID
 
-An authenticated non-loopback HTTP Controller requires HTTPS. --token-env takes a variable name, not the token.`,
+An authenticated non-loopback HTTP Controller requires HTTPS. --token-env takes a variable name, not the token.
+Use ZASHBOARD_CONFIG_DIR for an isolated private profile store (under LocalAppData on Windows).`,
 	"status":       "zashboard --profile ID [--json] status\nRead the Controller, not Internet reachability through its proxies.",
 	"capabilities": "zashboard --profile ID [--json] capabilities\nDiscover runtime support using read-only requests. Unprobed features remain unknown.",
 	"feedback": `zashboard feedback add --expected TEXT --observed TEXT [--blocker TEXT] [--suggestion TEXT] [--domain DOMAIN] [--state STATE]
@@ -176,6 +189,9 @@ zashboard feedback list [--json]
 zashboard feedback export [--json]
 zashboard feedback clear --yes
 
+Domains: profile, status, capabilities, groups, nodes, test, providers, connections,
+         rules, config, logs, traffic, history, ui, feedback, other.
+States: verified, failed, unsupported, unknown, accepted, partial.
 Feedback stays local, never auto-uploads, and expires after 30 days. Review exports before sharing.`,
 	"version": "zashboard [--json] version",
 }

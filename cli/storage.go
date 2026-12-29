@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"path/filepath"
-	"runtime"
 )
 
 const stateLimit = 512 << 10
@@ -20,31 +19,15 @@ func localStore() (store, *commandError) {
 		}
 		return store{filepath.Clean(dir)}, nil
 	}
-	dir, err := os.UserConfigDir()
+	dir, err := stateHome()
 	if err != nil {
 		return store{}, failure("state_unavailable", "Cannot locate the user configuration directory")
 	}
 	return store{filepath.Join(dir, "zashboard", "cli")}, nil
 }
 
-func (s store) check(create bool) error {
-	if create {
-		if err := os.MkdirAll(s.dir, 0700); err != nil {
-			return err
-		}
-	}
-	info, err := os.Lstat(s.dir)
-	if err != nil {
-		return err
-	}
-	if !info.IsDir() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
-		return errors.New("state directory must be private and not a symlink")
-	}
-	return nil
-}
-
 func (s store) read(name string, dst any) error {
-	if err := s.check(false); errors.Is(err, os.ErrNotExist) {
+	if err := stateDirectory(s.dir, false); errors.Is(err, os.ErrNotExist) {
 		return nil
 	} else if err != nil {
 		return err
@@ -57,7 +40,7 @@ func (s store) read(name string, dst any) error {
 	if err != nil {
 		return err
 	}
-	if !info.Mode().IsRegular() || (runtime.GOOS != "windows" && info.Mode().Perm()&0077 != 0) {
+	if !info.Mode().IsRegular() || !privateStateFile(path, info) {
 		return errors.New("state file must be private and not a symlink")
 	}
 	f, err := os.Open(path)
@@ -73,12 +56,14 @@ func (s store) read(name string, dst any) error {
 }
 
 func (s store) mutate(name string, dst any, change func() *commandError) *commandError {
-	if err := s.check(true); err != nil {
-		return failure("state_unavailable", "Cannot write the private CLI config directory; on Unix set its permissions to 0700")
+	if err := stateDirectory(s.dir, true); err != nil {
+		return failure("state_unavailable", "Cannot write the private CLI config directory; verify its location, ownership and permissions")
 	}
 	lockPath := filepath.Join(s.dir, name+".lock")
-	if info, err := os.Lstat(lockPath); err == nil && !info.Mode().IsRegular() {
-		return failure("state_unavailable", "Cannot use a non-regular CLI lock file")
+	if info, err := os.Lstat(lockPath); err == nil && (!info.Mode().IsRegular() || !privateStateFile(lockPath, info)) {
+		return failure("state_unavailable", "Cannot use a non-private CLI lock file")
+	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return stateReadError()
 	}
 	lock, err := lockState(lockPath)
 	if err != nil {
@@ -105,7 +90,8 @@ func (s store) mutate(name string, dst any, change func() *commandError) *comman
 		err = f.Sync()
 	}
 	closeErr := f.Close()
-	if err != nil || closeErr != nil || replaceState(f.Name(), filepath.Join(s.dir, name)) != nil {
+	info, statErr := os.Lstat(f.Name())
+	if err != nil || closeErr != nil || statErr != nil || !privateStateFile(f.Name(), info) || replaceState(f.Name(), filepath.Join(s.dir, name)) != nil {
 		return failure("state_unavailable", "Cannot save CLI state")
 	}
 	return nil
