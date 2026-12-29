@@ -407,6 +407,10 @@ const en = {
   proxyOperationHistoryEnable: 'Record selections on this browser',
   proxyOperationHistoryScope:
     'Records selections made in this browser. Controller replies and later observations are distinct from actual traffic. Kept locally for up to 90 days, 5,000 records or 10 MiB across all backends. JSONL exports include displayed names, except explicit credentials.',
+  proxyOperationHistoryTemporaryScope:
+    "Temporary CLI connection: selections and undelivered receipts are kept only in this page's memory. Refreshing or leaving the connection clears them. Only receipts confirmed by a connected Recorder are retained on the device. You can explicitly export the page history as JSONL.",
+  proxyOperationHistoryClearTemporary: "Clear this page's history",
+  proxyOperationHistoryClearTemporaryConfirm: 'Clear temporary operation history on this page?',
   proxyOperationHistoryBinding: 'Controller binding',
   proxyOperationHistoryCurrentBinding: 'Current binding',
   proxyOperationHistoryPreviousBinding: 'Previous binding',

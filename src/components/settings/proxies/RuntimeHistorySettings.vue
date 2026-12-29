@@ -9,7 +9,13 @@
       />
     </label>
     <p class="text-base-content/70 text-xs leading-relaxed">
-      {{ $t('proxyOperationHistoryScope') }}
+      {{
+        $t(
+          proxyOperationHistoryTemporary
+            ? 'proxyOperationHistoryTemporaryScope'
+            : 'proxyOperationHistoryScope',
+        )
+      }}
     </p>
     <label
       v-if="previousBindings.length"
@@ -52,7 +58,13 @@
         :disabled="busy"
         @click="clearHistory"
       >
-        {{ $t('proxyOperationHistoryClear') }}
+        {{
+          $t(
+            proxyOperationHistoryTemporary
+              ? 'proxyOperationHistoryClearTemporary'
+              : 'proxyOperationHistoryClear',
+          )
+        }}
       </button>
     </div>
     <p
@@ -84,6 +96,7 @@ import { showConfirmDialog } from '@/helper/confirm-dialog'
 import {
   clearProxyOperationHistory,
   proxyOperationHistoryEnabled,
+  proxyOperationHistoryTemporary,
   proxyOperationHistoryError,
   proxyOperationHistoryBinding,
   readProxyOperationHistory,
@@ -175,12 +188,21 @@ const exportHistory = async () => {
 }
 
 const clearHistory = async () => {
+  const target = activeUuid.value
   const { confirmed } = await showConfirmDialog({
-    title: t('proxyOperationHistoryClear'),
-    message: t('proxyOperationHistoryClearConfirm'),
+    title: t(
+      proxyOperationHistoryTemporary.value
+        ? 'proxyOperationHistoryClearTemporary'
+        : 'proxyOperationHistoryClear',
+    ),
+    message: t(
+      proxyOperationHistoryTemporary.value
+        ? 'proxyOperationHistoryClearTemporaryConfirm'
+        : 'proxyOperationHistoryClearConfirm',
+    ),
     confirmButtonClass: 'btn-error',
   })
-  if (confirmed) {
+  if (confirmed && target === activeUuid.value) {
     try {
       await clearProxyOperationHistory()
       proxyOperationHistoryError.value = false

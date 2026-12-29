@@ -17,6 +17,8 @@ assert.ok(bin, 'An actual Full CLI executable must be provided')
 const dir = await mkdtemp(join(tmpdir(), 'zashboard-native-bind-'))
 const secret = 'native-bootstrap-synthetic-secret'
 const other = 'native-bootstrap-synthetic-other'
+const existingId = '01234567-89ab-4def-8123-456789abcdef'
+const existingBinding = '01234567-89ab-4def-8123-456789abcdea'
 const env = {
   ...process.env,
   ZASHBOARD_CONFIG_DIR: join(dir, 'config'),
@@ -110,9 +112,9 @@ const assertNoStoredCredential = (state) => {
       (!state.session || !state.href.includes(state.session)),
     'Native credential or session handle appeared in page URL',
   )
-  assert.equal(state.active, 'existing')
+  assert.equal(state.active, existingId)
   assert.equal(state.list.length, 1)
-  assert.equal(state.list[0].operationHistoryBinding, 'existing-history')
+  assert.equal(state.list[0].operationHistoryBinding, existingBinding)
 }
 const readRecorderStorage = async () =>
   page.evaluate(`(async () => {
@@ -138,6 +140,65 @@ const readRecorderStorage = async () =>
     }
     return JSON.stringify(entries);
   })()`)
+const readOperationRows = async () =>
+  page.evaluate(`(async () => {
+    if (!(await indexedDB.databases()).some(db => db.name === 'proxy-operation-history')) return [];
+    return await new Promise((resolve, reject) => {
+      const open = indexedDB.open('proxy-operation-history');
+      open.onerror = () => reject(open.error);
+      open.onsuccess = () => {
+        const db = open.result;
+        const read = db.transaction('events', 'readonly').objectStore('events').getAll();
+        read.onsuccess = () => { resolve(read.result); db.close(); };
+        read.onerror = () => reject(read.error);
+      };
+    });
+  })()`)
+const selectionGroup = 'Group-003'
+const selectNode = async (origin) => {
+  const card = `document.querySelector('[data-group-name="${selectionGroup}"]')`
+  const nodes = `[...(${card})?.querySelectorAll('.proxies-scrollable-parent .cursor-pointer') || []]`
+  await page.goto(origin + '/#/proxies')
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady(`Boolean(${card})`)),
+    null,
+    'Selector group rendered',
+  )
+  if (!(await page.evaluate(`${nodes}.length`)))
+    await page.evaluate(`(${card}).querySelector('.collapse-motion-header').click()`)
+  const prior = mock.proxies[selectionGroup].now
+  const pick = `${nodes}.find(el => el.innerText.split('\\n')[0].startsWith('Node-') && el.innerText.split('\\n')[0] !== ${JSON.stringify(prior)})`
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady(`Boolean(${pick})`)),
+    null,
+    'Selectable node rendered',
+  )
+  const selected = await page.evaluate(
+    `(() => { const el = ${pick}; const name = el.innerText.split('\\n')[0]; el.click(); return name })()`,
+  )
+  assert.notEqual(
+    await waitFor(() => mock.proxies[selectionGroup].now === selected),
+    null,
+    'Controller accepted UI selection',
+  )
+  return selected
+}
+const historyState = async (origin, temporary, hasEvents) => {
+  await page.goto(origin + '/#/settings?section=proxies&setting=proxies.runtimeHistory')
+  const exportButton = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Export JSONL')`
+  assert.notEqual(
+    await waitFor(() =>
+      evaluateWhenReady(`(() => {
+    const button = ${exportButton};
+    const refresh = [...(button?.closest('.space-y-3.w-full')?.querySelectorAll('button') || [])].find(b => b.textContent.trim() === 'Refresh');
+    return !!button && !!refresh && !refresh.disabled && button.disabled === ${String(!hasEvents)}
+      && document.body.innerText.includes(${JSON.stringify(temporary ? 'Temporary CLI connection: selections' : 'Records selections made in this browser')});
+  })()`),
+    ),
+    null,
+    'Expected browser-history retention and export state',
+  )
+}
 const assertRecorderSecretsAbsent = async (tokens) => {
   const stored = await readStored()
   const indexed = await readRecorderStorage()
@@ -235,7 +296,7 @@ try {
   await watchAuth()
 
   const existing = {
-    uuid: 'existing',
+    uuid: existingId,
     type: 'clash',
     protocol: 'http',
     host: '127.0.0.1',
@@ -243,11 +304,11 @@ try {
     secondaryPath: '',
     password: '',
     label: 'Existing',
-    operationHistoryBinding: 'existing-history',
+    operationHistoryBinding: existingBinding,
   }
   const seed = await page.call('Page.addScriptToEvaluateOnNewDocument', {
     source: `localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([existing]))});
-      localStorage.setItem('setup/active-uuid', 'existing');
+      localStorage.setItem('setup/active-uuid', ${JSON.stringify(existingId)});
       localStorage.setItem('config/language','en-US');`,
   })
   await page.goto(url)
@@ -263,9 +324,51 @@ try {
   const origin = new URL(url).origin
   const initialGrant = await page.evaluate('window.__fixtureGrant')
   assert.match(initialGrant.bindingId, /^[a-f0-9-]{36}$/)
+  // An unpaired native selection is available only for this page, never IDB.
+  await selectNode(origin)
+  await historyState(origin, true, true)
+  assert.ok(!(await readOperationRows()).some((row) => row.backendId === initialGrant.bindingId))
   await issueRecorder(origin)
   const tokens = await page.evaluate('window.__fixtureRecorder')
   await assertRecorderSecretsAbsent(tokens)
+  const dispatched = await selectNode(origin)
+  assert.notEqual(
+    await waitFor(
+      async () => {
+        try {
+          const result = await recorder([
+            'query',
+            '--id',
+            'fixture',
+            '--kind',
+            'operation',
+            '--limit',
+            '100',
+          ])
+          return JSON.parse(result.stdout).events?.some(
+            (event) =>
+              event.data?.group === selectionGroup &&
+              event.data?.requested === dispatched &&
+              event.data?.outcome === 'accepted',
+          )
+        } catch {
+          return false
+        }
+      },
+      { timeout: 15000, interval: 300 },
+    ),
+    null,
+    'Paired native selection delivered to real Recorder',
+  )
+  await historyState(origin, true, true)
+  assert.ok(
+    !(await readOperationRows()).some((row) => row.backendId === initialGrant.bindingId),
+    'Delivered native event was persisted in browser IDB',
+  )
+  await page.goto(origin + '/#/proxies')
+  console.log(
+    'PASS: native unpaired and delivered history stays in page memory; actual Recorder receipt verified',
+  )
 
   // A real same-tab reload reauthorizes from the running server. A new tab
   // must not get a persisted Controller credential from the temporary origin.
@@ -293,6 +396,12 @@ try {
     'Same-server resume did not preserve Recorder authorization',
   )
   await assertRecorderSecretsAbsent(tokens)
+  await historyState(origin, true, false)
+  assert.ok(
+    !(await readOperationRows()).some((row) => row.backendId === initialGrant.bindingId),
+    'Native operation history survived reload',
+  )
+  await page.goto(origin + '/#/proxies')
 
   // Managed proof must use the resumed authorization, not pair again. Revoke
   // through the actual browser settings and make an independent resume check.
@@ -336,6 +445,19 @@ try {
   const fresh = await readStored()
   assertNoStoredCredential(fresh)
   assert.equal(fresh.session, null)
+  await selectNode(origin)
+  await historyState(origin, false, true)
+  const ordinaryRows = await readOperationRows()
+  assert.ok(
+    ordinaryRows.some((row) => row.backendId === existingId && row.bindingId === existingBinding),
+    'Ordinary saved profile stopped persisting history',
+  )
+  assert.ok(!ordinaryRows.some((row) => row.backendId === initialGrant.bindingId))
+  await page.goto(origin + '/#/proxies')
+  await page.reload()
+  await routingReady('Existing')
+  await historyState(origin, false, true)
+  console.log('PASS: ordinary browser history persists while native page-only history does not')
   await page.close()
   page = originalPage
   await stop()
