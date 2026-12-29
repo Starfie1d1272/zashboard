@@ -27,6 +27,9 @@ const cli = (args) => promisify(execFile)(bin, args, { env, timeout: 20000 })
 const mock = await createMockServer({ groups: 4, nodes: 8, connections: 2 })
 const uiPort = await findFreePort()
 let service
+let recorderService
+const recorderConfig = join(dir, 'recorder.json')
+const recorder = (args) => cli(['history', ...args, '--config', recorderConfig])
 let events
 let browser
 let chrome
@@ -111,6 +114,70 @@ const assertNoStoredCredential = (state) => {
   assert.equal(state.list.length, 1)
   assert.equal(state.list[0].operationHistoryBinding, 'existing-history')
 }
+const readRecorderStorage = async () =>
+  page.evaluate(`(async () => {
+    const databases = await indexedDB.databases();
+    const entries = [];
+    for (const entry of databases) {
+      if (!entry.name) continue;
+      const db = await new Promise((resolve, reject) => {
+        const open = indexedDB.open(entry.name);
+        open.onsuccess = () => resolve(open.result);
+        open.onerror = () => reject(open.error);
+      });
+      for (const name of db.objectStoreNames) {
+        const rows = await new Promise((resolve, reject) => {
+          const tx = db.transaction(name, 'readonly');
+          const read = tx.objectStore(name).getAll();
+          read.onsuccess = () => resolve(read.result);
+          read.onerror = () => reject(read.error);
+        });
+        entries.push(rows);
+      }
+      db.close();
+    }
+    return JSON.stringify(entries);
+  })()`)
+const assertRecorderSecretsAbsent = async (tokens) => {
+  const stored = await readStored()
+  const indexed = await readRecorderStorage()
+  assert.ok(
+    tokens?.readToken && tokens?.receiptToken,
+    'Fixture did not observe Recorder authorization',
+  )
+  for (const token of [tokens.readToken, tokens.receiptToken]) {
+    assert.ok(
+      !stored.persisted.includes(token) && !indexed.includes(token) && !stored.href.includes(token),
+      'Recorder authorization escaped temporary memory',
+    )
+  }
+}
+const issueRecorder = async (origin) => {
+  const { stdout } = await recorder([
+    'pair',
+    '--id',
+    'fixture',
+    '--origin',
+    origin,
+    '--dashboard',
+    origin + '/',
+    '--managed-link',
+  ])
+  const link = stdout.trim()
+  const requestId = JSON.parse(Buffer.from(new URL(link).hash.split('=')[1], 'base64url')).requestId
+  const proof = recorder([
+    'pair-status',
+    '--id',
+    'fixture',
+    '--request-id',
+    requestId,
+    '--wait',
+    '15',
+  ])
+  // The same authorized browser tab, not a second tab or a new unrelated profile.
+  await page.goto(link)
+  assert.equal(JSON.parse((await proof).stdout).state, 'bound')
+}
 const watchAuth = async () =>
   page.call('Page.addScriptToEvaluateOnNewDocument', {
     source: `window.__fixtureHasNativeAuth = false;
@@ -119,12 +186,47 @@ const watchAuth = async () =>
       XMLHttpRequest.prototype.setRequestHeader = function(key, value) {
         if (key.toLowerCase() === 'authorization' && value === ${JSON.stringify('Bearer ' + secret)}) window.__fixtureHasNativeAuth = true;
         return original.call(this, key, value);
+      };
+      const nativeFetch = window.fetch;
+      window.fetch = async function(request, ...args) {
+        const response = await nativeFetch.call(this, request, ...args);
+        const path = new URL(typeof request === 'string' ? request : request.url, location.href).pathname;
+        if (response.ok && (path === '/.zashboard/bootstrap' || path === '/.zashboard/bootstrap/resume' || path.endsWith('/pair'))) {
+          try {
+            const data = await response.clone().json();
+            if (data.bindingId) window.__fixtureGrant = { bindingId: data.bindingId, recorder: data.recorder };
+            if (data.readToken && data.receiptToken) window.__fixtureRecorder = { readToken: data.readToken, receiptToken: data.receiptToken };
+          } catch {}
+        }
+        return response;
       };`,
   })
 
 try {
   await cli(['profile', 'add', 'fixture', '--url', mock.url, '--token-env', 'BOOTSTRAP_TEST_TOKEN'])
   await cli(['profile', 'add', 'other', '--url', mock.url, '--token-env', 'BOOTSTRAP_OTHER_TOKEN'])
+  const recorderPort = await findFreePort()
+  await recorder(['init', '--listen', '127.0.0.1:' + recorderPort, '--interval', '30'])
+  await recorder(['add', '--id', 'fixture', '--url', mock.url])
+  recorderService = spawn(bin, ['history', 'serve', '--config', recorderConfig], {
+    env,
+    stdio: 'ignore',
+  })
+  assert.notEqual(
+    await waitFor(
+      async () => {
+        try {
+          await recorder(['query', '--id', 'fixture', '--limit', '1'])
+          return true
+        } catch {
+          return false
+        }
+      },
+      { timeout: 10000, interval: 200 },
+    ),
+    null,
+    'Real Recorder is ready',
+  )
   const url = await start('fixture')
   const debuggingPort = await findFreePort()
   chrome = await launchChrome({ port: debuggingPort })
@@ -145,7 +247,8 @@ try {
   }
   const seed = await page.call('Page.addScriptToEvaluateOnNewDocument', {
     source: `localStorage.setItem('setup/api-list', ${JSON.stringify(JSON.stringify([existing]))});
-      localStorage.setItem('setup/active-uuid', 'existing');`,
+      localStorage.setItem('setup/active-uuid', 'existing');
+      localStorage.setItem('config/language','en-US');`,
   })
   await page.goto(url)
   assert.equal((await expectEvent('bootstrap_ack')).profile, 'fixture')
@@ -157,6 +260,12 @@ try {
   assert.notEqual(stored.session, new URL(url).hash.split('=')[1])
   assert.ok(!stored.hash.includes('zashboard-bootstrap'))
   await page.call('Page.removeScriptToEvaluateOnNewDocument', { identifier: seed.identifier })
+  const origin = new URL(url).origin
+  const initialGrant = await page.evaluate('window.__fixtureGrant')
+  assert.match(initialGrant.bindingId, /^[a-f0-9-]{36}$/)
+  await issueRecorder(origin)
+  const tokens = await page.evaluate('window.__fixtureRecorder')
+  await assertRecorderSecretsAbsent(tokens)
 
   // A real same-tab reload reauthorizes from the running server. A new tab
   // must not get a persisted Controller credential from the temporary origin.
@@ -176,6 +285,50 @@ try {
   const reloaded = await readStored()
   assertNoStoredCredential(reloaded)
   assert.equal(reloaded.session, stored.session)
+  const resumed = await page.evaluate('window.__fixtureGrant')
+  assert.equal(resumed.bindingId, initialGrant.bindingId)
+  assert.ok(
+    resumed.recorder?.readToken === tokens.readToken &&
+      resumed.recorder?.receiptToken === tokens.receiptToken,
+    'Same-server resume did not preserve Recorder authorization',
+  )
+  await assertRecorderSecretsAbsent(tokens)
+
+  // Managed proof must use the resumed authorization, not pair again. Revoke
+  // through the actual browser settings and make an independent resume check.
+  await issueRecorder(origin)
+  await page.goto(origin + '/#/settings?section=proxies&setting=proxies.runtimeHistory')
+  const disconnect = `[...document.querySelectorAll('button')].find(b => b.textContent.trim() === 'Disconnect this browser')`
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady(`Boolean(${disconnect})`)),
+    null,
+    'Native Recorder disconnect action is visible',
+  )
+  await page.evaluate(`(${disconnect}).click()`)
+  assert.notEqual(
+    await waitFor(() => evaluateWhenReady(`!(${disconnect})`)),
+    null,
+    'Recorder binding revoked in UI',
+  )
+  await page.goto(origin + '/#/proxies')
+  const beforeRevokeReload = await page.evaluate('window.__fixtureDocument')
+  await page.reload()
+  assert.notEqual(
+    await waitFor(() =>
+      evaluateWhenReady(
+        `Boolean(window.__fixtureDocument) && window.__fixtureDocument !== ${JSON.stringify(beforeRevokeReload)}`,
+      ),
+    ),
+    null,
+  )
+  await routingReady('fixture')
+  const revoked = await page.evaluate('window.__fixtureGrant')
+  assert.equal(revoked.bindingId, initialGrant.bindingId)
+  assert.ok(!revoked.recorder, 'Revoked Recorder authorization returned on resume')
+  await assertRecorderSecretsAbsent(tokens)
+  await issueRecorder(origin)
+  const replacement = await page.evaluate('window.__fixtureRecorder')
+  await assertRecorderSecretsAbsent(replacement)
   const originalPage = page
   page = await browser.newPage()
   await page.goto(new URL(url).origin + '/')
@@ -198,6 +351,8 @@ try {
   const expired = await readStored()
   assertNoStoredCredential(expired)
   assert.equal(expired.session, null)
+  await assertRecorderSecretsAbsent(tokens)
+  await assertRecorderSecretsAbsent(replacement)
   assert.equal(await page.evaluate('window.__fixtureHasNativeAuth'), false)
   assert.ok(!events.some((e) => e.data?.kind === 'bootstrap_ack'))
   await page.close()
@@ -230,6 +385,11 @@ try {
   browser?.close()
   await chrome?.close()
   await stop()
+  if (recorderService && recorderService.exitCode === null) {
+    const exited = once(recorderService, 'close')
+    recorderService.kill('SIGINT')
+    await exited
+  }
   await mock.close()
   await rm(dir, { recursive: true, force: true })
 }
