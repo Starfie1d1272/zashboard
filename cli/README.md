@@ -1,6 +1,6 @@
 # Zashboard CLI (development)
 
-The native CLI talks to a running Mihomo Controller directly. It does not start the core, require a dashboard, or install a service. This initial candidate is read-only against the Controller; profile and feedback changes are local.
+The native CLI talks to a running Mihomo Controller directly. It does not start the core, require a dashboard, or install a service. The CLI offers read-only inspection, named Controller operations, bounded watches and explicit maintenance. Profile and feedback changes remain local.
 
 ## Build and first use
 
@@ -20,7 +20,11 @@ Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe
 
 ## Output contract
 
-`--json` returns one JSON object with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified, `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities are discovered conservatively from GET requests; writes remain unknown in this candidate.
+`--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities are discovered conservatively from GET requests; write support is not inferred merely from successful reads.
+
+## Controller commands
+
+`zashboard --help` lists the command domains; each domain has detailed help. Use a named profile explicitly for operations that can alter network settings. See [policy groups, probes and providers](proxy-operations.md). Other domains include `rules`, `connections`, `traffic`, `memory`, `logs`, `config`, `dns`, `cache`, `geo`, `core`, `ui`, and `smart`. The core lifecycle applies only to explicitly declared standalone Controller ownership; do not use it to operate package-managed or embedded deployments. Do not retry an uncertain mutation until you have inspected current state.
 
 ## Development feedback
 

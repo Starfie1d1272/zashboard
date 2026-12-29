@@ -17,11 +17,12 @@ var buildCommit = "unknown"
 var buildChannel = "development"
 
 type application struct {
-	out, errout io.Writer
-	in          io.Reader
-	asJSON      bool
-	profileID   string
-	timeout     time.Duration
+	out, errout     io.Writer
+	in              io.Reader
+	asJSON          bool
+	profileID       string
+	controllerToken string
+	timeout         time.Duration
 }
 
 type commandError struct {
@@ -163,6 +164,12 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   profile list|show|add|edit|remove|use   Manage local Controller targets
   status                                Read the Controller version and reachability
   capabilities                          Discover supported runtime reads
+  groups / nodes                        Inspect and change policy selections
+  test / providers                      Probe or manage named resources
+  rules / connections                   Inspect and control runtime policy
+  traffic / memory / logs               Watch bounded runtime streams
+  config / dns / cache                  Read and manage runtime configuration
+  geo / core / ui / smart               Controller maintenance and Smart controls
   feedback add|list|export|clear         Manage explicitly written local feedback
   version                               Print product version and build identity
 
@@ -172,6 +179,11 @@ ZASHBOARD_FEEDBACK_HINT=0 hides development hints.
 Use zashboard COMMAND --help for arguments.`
 
 var help = map[string]string{
+	"groups": groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
+	"rules": rulesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
+	"memory": memoryHelp, "logs": logsHelp, "config": configHelp, "dns": dnsHelp,
+	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": controllerUIHelp,
+	"smart": smartWeightsHelp + "\n" + smartMaintenanceHelp,
 	"profile": `zashboard profile list
 zashboard profile show [ID]
 zashboard profile add ID (--url URL | --socket PATH | --pipe PATH) [--token-env NAME | --no-auth]
@@ -190,7 +202,7 @@ zashboard feedback export [--json]
 zashboard feedback clear --yes
 
 Domains: profile, status, capabilities, groups, nodes, test, providers, connections,
-         rules, config, logs, traffic, history, ui, feedback, other.
+         rules, config, logs, traffic, memory, dns, cache, geo, core, smart, history, ui, feedback, other.
 States: verified, failed, unsupported, unknown, accepted, partial.
 Feedback stays local, never auto-uploads, and expires after 30 days. Review exports before sharing.`,
 	"version": "zashboard [--json] version",
@@ -227,6 +239,37 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 			return invalid(args[0], "Use --profile ID and --timeout before or after the command")
 		}
 		return a.observe(ctx, args[0])
+	case "groups":
+		return a.groupsCommand(ctx, args[1:])
+	case "nodes":
+		return a.nodesCommand(ctx, args[1:])
+	case "test":
+		return a.testCommand(ctx, args[1:])
+	case "providers":
+		return a.providersCommand(ctx, args[1:])
+	case "rules":
+		return a.rulesCommand(ctx, args[1:])
+	case "connections":
+		return a.connectionsCommand(ctx, args[1:])
+	case "traffic", "memory", "logs":
+		return a.telemetryCommand(ctx, args[0], args[1:])
+	case "config":
+		return a.configCommand(ctx, args[1:])
+	case "dns":
+		return a.dnsCommand(ctx, args[1:])
+	case "cache":
+		return a.cacheCommand(ctx, args[1:])
+	case "geo":
+		return a.geoCommand(ctx, args[1:])
+	case "core":
+		return a.coreCommand(ctx, args[1:])
+	case "ui":
+		return a.controllerUICommand(ctx, args[1:])
+	case "smart":
+		if len(args) > 1 && args[1] == "weights" {
+			return a.smartWeights(ctx, args[2:])
+		}
+		return a.smartMaintenanceCommand(ctx, args[1:])
 	case "feedback":
 		return a.feedbackCommand(args[1:])
 	default:
@@ -244,6 +287,19 @@ func (a *application) run(ctx context.Context, args []string) int {
 	}
 	r.SchemaVersion = 1
 	r.ObservedAt = time.Now().UTC()
+	// Every Controller domain shares one output boundary. Even an echoed bearer
+	// token inside a typed node/provider/result field must not reach the user.
+	if a.controllerToken != "" {
+		if r.Data != nil {
+			if raw, err := json.Marshal(r.Data); err == nil {
+				r.Data = safeRuntimeJSON(raw, a.controllerToken)
+			}
+		}
+		r.human = redactRuntimeString(r.human, a.controllerToken)
+		if r.Error != nil {
+			r.Error.Message = redactRuntimeString(r.Error.Message, a.controllerToken)
+		}
+	}
 	var err error
 	switch {
 	case a.asJSON:
@@ -264,7 +320,7 @@ func (a *application) run(ctx context.Context, args []string) int {
 		return 1
 	}
 	if r.Error != nil {
-		if r.Operation == "status" || r.Operation == "capabilities" {
+		if r.Operation != "help" && !strings.HasPrefix(r.Operation, "feedback") {
 			a.feedbackHint()
 		}
 		return r.Error.exit

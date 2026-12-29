@@ -104,6 +104,9 @@ func (a *application) target() (profile, *controllerClient, *commandError) {
 		return profile{}, nil, failure("profile_not_found", "Profile not found; use zashboard profile list")
 	}
 	client, err := newController(p, a.timeout)
+	if err == nil {
+		a.controllerToken = client.token
+	}
 	return p, client, err
 }
 
