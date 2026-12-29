@@ -97,7 +97,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 200, Data{"id": op.ID, "stored": true})
-	case "history", "capabilities", "diagnostics", "aggregate":
+	case "history", "capabilities", "diagnostics", "aggregate", "overview":
 		if r.Method != "GET" {
 			fail(w, 405, "method_not_allowed")
 			return
@@ -107,10 +107,25 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p[3] == "capabilities" {
-			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true})
+			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true, "overview": true})
 			return
 		}
 		q := r.URL.Query()
+		if p[3] == "overview" {
+			if len(q) != 0 {
+				fail(w, 400, "unsupported_filter")
+				return
+			}
+			v, e := h.overview(r.Context(), time.Now().UTC(), s.c.Interval)
+			if e != nil {
+				if r.Context().Err() == nil {
+					fail(w, 503, "overview_busy")
+				}
+				return
+			}
+			reply(w, 200, v)
+			return
+		}
 		if p[3] == "diagnostics" {
 			provider, target := q.Get("provider"), q.Get("target")
 			fresh := 300

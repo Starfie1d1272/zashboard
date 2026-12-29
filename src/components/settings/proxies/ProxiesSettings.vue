@@ -200,6 +200,12 @@
         <IconSettings />
       </div>
     </template>
+    <template v-if="isVisibleRuntimeHistory">
+      <div class="settings-section-label">{{ $t('proxyOperationHistory') }}</div>
+      <div class="settings-grid">
+        <SettingItem :setting-key="runtimeHistoryKey"><RuntimeHistorySettings /></SettingItem>
+      </div>
+    </template>
   </div>
 </template>
 
@@ -235,8 +241,11 @@ import { useI18n } from 'vue-i18n'
 import TextInput from '../../common/TextInput.vue'
 import GroupTestUrlsSettings from './GroupTestUrlsSettings.vue'
 import IconSettings from './IconSettings.vue'
+import RuntimeHistorySettings from './RuntimeHistorySettings.vue'
 
 const k = PROXIES_ITEM_KEYS
+const runtimeHistoryKey = k.proxyOperationHistory
+const isVisibleRuntimeHistory = useIsSettingVisible(runtimeHistoryKey)
 const isVisibleSpeedtestUrl = useIsSettingVisible(k.speedtestUrl)
 const isVisibleSpeedtestTimeout = useIsSettingVisible(k.speedtestTimeout)
 const isVisibleSpeedtestMode = useIsSettingVisible(k.speedtestMode)

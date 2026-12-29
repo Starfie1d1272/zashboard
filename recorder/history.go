@@ -283,11 +283,14 @@ func (h *history) latest(id string) (row, bool, error) {
 	return best, exists, nil
 }
 func (h *history) localLatest(f *os.File, fm journalFrame) (map[string]rowVersion, error) {
+	return h.localLatestBounded(f, fm, nil)
+}
+func (h *history) localLatestBounded(f *os.File, fm journalFrame, scan *journalScanBudget) (map[string]rowVersion, error) {
 	if !fm.duplicates {
 		return nil, nil
 	}
 	latest := map[string]rowVersion{}
-	_, e := readFrame(f, fm.offset, fm.size, h.id, false, func(v row) error {
+	_, e := scan.readFrame(f, fm, h.id, func(v row) error {
 		if old, ok := latest[v.ID]; !ok || newer(versionOf(v), old) {
 			latest[v.ID] = versionOf(v)
 		}
@@ -296,17 +299,25 @@ func (h *history) localLatest(f *os.File, fm journalFrame) (map[string]rowVersio
 	return latest, e
 }
 func (h *history) canonical(f *os.File, v row, local map[string]rowVersion) (bool, error) {
+	return h.canonicalBounded(f, v, local, nil)
+}
+func (h *history) canonicalBounded(f *os.File, v row, local map[string]rowVersion, scan *journalScanBudget) (bool, error) {
 	version := versionOf(v)
 	if old, ok := local[v.ID]; ok && newer(old, version) {
 		return false, nil
 	}
 	hash := lookupHash(v.ID)
-	for _, fm := range h.frames {
+	for i, fm := range h.frames {
+		if scan != nil && i%64 == 0 {
+			if e := scan.check(); e != nil {
+				return false, e
+			}
+		}
 		if fm.offset == v.frameOffset || fm.max < v.Observed || (fm.max == v.Observed && fm.offset < v.frameOffset) || !fm.maybe(hash) {
 			continue
 		}
 		found := false
-		if _, e := readFrame(f, fm.offset, fm.size, h.id, false, func(other row) error {
+		if _, e := scan.readFrame(f, fm, h.id, func(other row) error {
 			if other.ID == v.ID && newer(versionOf(other), version) {
 				found = true
 			}
@@ -321,21 +332,27 @@ func (h *history) canonical(f *os.File, v row, local map[string]rowVersion) (boo
 	return true, nil
 }
 func (h *history) walkCanonical(frames []journalFrame, visit func(row) error, masks ...uint16) error {
+	return h.walkCanonicalBounded(frames, visit, nil, masks...)
+}
+func (h *history) walkCanonicalBounded(frames []journalFrame, visit func(row) error, scan *journalScanBudget, masks ...uint16) error {
 	f, e := os.Open(h.path)
 	if e != nil {
 		return e
 	}
 	defer f.Close()
 	for _, fm := range frames {
-		local, e := h.localLatest(f, fm)
+		if e := scan.check(); e != nil {
+			return e
+		}
+		local, e := h.localLatestBounded(f, fm, scan)
 		if e != nil {
 			return e
 		}
-		if _, e = readFrame(f, fm.offset, fm.size, h.id, false, func(v row) error {
+		if _, e = scan.readFrame(f, fm, h.id, func(v row) error {
 			if len(masks) > 0 && kindBit(v.Kind)&masks[0] == 0 {
 				return nil
 			}
-			ok, e := h.canonical(f, v, local)
+			ok, e := h.canonicalBounded(f, v, local, scan)
 			if e != nil {
 				return e
 			}

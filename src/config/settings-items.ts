@@ -378,6 +378,11 @@ export const SETTINGS_CATEGORIES: SettingsCategory[] = [
         label: 'icon',
         section: 'settingsSectionProxyAdvanced',
       },
+      {
+        key: `${SETTINGS_MENU_KEY.proxies}.runtimeHistory`,
+        label: 'proxyOperationHistory',
+        section: 'proxyOperationHistory',
+      },
     ],
   },
   {

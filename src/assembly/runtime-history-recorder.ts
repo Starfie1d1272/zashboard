@@ -5,7 +5,7 @@ import { computed, ref, shallowRef } from 'vue'
 
 export const runtimeHistoryOpen = ref(false)
 export const runtimeHistoryInstallUrl =
-  'https://github.com/Starfie1d1272/zashboard/blob/recorder-v1.0.0/recorder/README.md'
+  'https://github.com/Starfie1d1272/zashboard/blob/main/recorder/README.md'
 
 const EVENT_KINDS = [
   'operation',
@@ -310,6 +310,7 @@ const request = async (
   path: string,
   token?: string,
   body?: object,
+  signal?: AbortSignal,
 ) => {
   try {
     const response = await fetch(baseUrl + '/v1/backends/' + encodeURIComponent(id) + path, {
@@ -319,7 +320,7 @@ const request = async (
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(8000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
@@ -367,7 +368,11 @@ export const readRecorderCapabilities = async (binding: RecorderBinding) => {
         .map((alias) => canonicalUrl(alias))
         .filter((alias): alias is string => Boolean(alias))
     : []
-  return { aliases, collector: typeof value.collector === 'string' ? value.collector : '' }
+  return {
+    aliases,
+    collector: typeof value.collector === 'string' ? value.collector : '',
+    overview: value.overview === true,
+  }
 }
 
 export const verifyActiveRecorder = async (binding: RecorderBinding) => {
@@ -499,6 +504,96 @@ export const readRecorderHistory = async (
     nextCursor: typeof result.nextCursor === 'string' ? result.nextCursor : undefined,
     coverage: coverage as RecorderHistoryPage['coverage'],
   }
+}
+
+export type OverviewPoint = {
+  from: string
+  to: string
+  passed: number
+  total: number
+  incomplete?: boolean
+}
+export type RecorderOverview = {
+  asOf: string
+  bucketSeconds: number
+  trend: OverviewPoint[]
+  current: OverviewPoint
+  medianMs: number | null
+  coverage: {
+    intervalSeconds: number
+    lastPollAt?: string
+    recording: 'recording' | 'gap' | 'partial' | 'recovered' | 'storage_error'
+    streams: Record<
+      string,
+      { state: 'ok' | 'error' | 'disabled' | 'unknown' | 'partial'; at?: string }
+    >
+    storageError: boolean
+  }
+}
+const validPoint = (value: unknown): value is OverviewPoint => {
+  const v = record(value)
+  return Boolean(
+    v &&
+    typeof v.from === 'string' &&
+    typeof v.to === 'string' &&
+    Number.isFinite(Date.parse(v.from)) &&
+    Date.parse(v.to) - Date.parse(v.from) === 300_000 &&
+    typeof v.passed === 'number' &&
+    Number.isSafeInteger(v.passed) &&
+    v.passed >= 0 &&
+    typeof v.total === 'number' &&
+    Number.isSafeInteger(v.total) &&
+    v.total >= v.passed &&
+    (v.incomplete === undefined || typeof v.incomplete === 'boolean'),
+  )
+}
+export const readRecorderOverview = async (binding: SavedRecorder, signal?: AbortSignal) => {
+  ensureMatchingController(binding, activeControllerUrl.value)
+  const response = await request(binding.baseUrl, binding.backendId, '/overview', binding.readToken, undefined, signal)
+  const result = record(await response.json())
+  const coverage = record(result?.coverage)
+  const streams = record(coverage?.streams)
+  if (
+    result?.version !== 1 ||
+    result.backendId !== binding.backendId ||
+    result.scope !== 'latest-provider-node-target-per-window' ||
+    result.bucketSeconds !== 300 ||
+    typeof result.asOf !== 'string' ||
+    !Number.isFinite(Date.parse(result.asOf)) ||
+    !Array.isArray(result.trend) ||
+    result.trend.length !== 288 ||
+    !result.trend.every(validPoint) ||
+    !validPoint(result.current) ||
+    !(
+      result.medianMs === null ||
+      (typeof result.medianMs === 'number' &&
+        Number.isFinite(result.medianMs) &&
+        result.medianMs > 0)
+    ) ||
+    !coverage ||
+    !streams ||
+    typeof coverage.storageError !== 'boolean' ||
+    typeof coverage.intervalSeconds !== 'number' ||
+    !['recording', 'gap', 'partial', 'recovered', 'storage_error'].includes(
+      String(coverage.recording),
+    ) ||
+    !['version', 'proxies', 'providers', 'connections'].every((key) =>
+      ['ok', 'error', 'disabled', 'unknown', 'partial'].includes(
+        String(record(streams[key])?.state),
+      ),
+    )
+  )
+    throw new RecorderError('invalid')
+  const overview = result as unknown as RecorderOverview
+  const last = overview.trend[overview.trend.length - 1]
+  if (
+    !overview.trend.every((point, index) => index === 0 || point.from === overview.trend[index - 1]?.to) ||
+    last.to !== overview.asOf || last.from !== overview.current.from ||
+    last.to !== overview.current.to || last.passed !== overview.current.passed ||
+    last.total !== overview.current.total || Boolean(last.incomplete) !== Boolean(overview.current.incomplete) ||
+    (overview.current.passed === 0) !== (overview.medianMs === null)
+  ) throw new RecorderError('invalid')
+  return overview
 }
 
 export type BrowserOperationReceipt = {
