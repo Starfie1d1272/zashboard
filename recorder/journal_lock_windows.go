@@ -46,3 +46,18 @@ func publishJournal(src, dst string) (bool, error) {
 	}
 	return true, nil
 }
+
+var getDiskFreeSpaceExW = syscall.NewLazyDLL("kernel32.dll").NewProc("GetDiskFreeSpaceExW")
+
+func availableSpace(dir string) (uint64, error) {
+	ptr, e := syscall.UTF16PtrFromString(dir)
+	if e != nil {
+		return 0, e
+	}
+	var free uint64
+	r, _, err := getDiskFreeSpaceExW.Call(uintptr(unsafe.Pointer(ptr)), uintptr(unsafe.Pointer(&free)), 0, 0)
+	if r == 0 {
+		return 0, err
+	}
+	return free, nil
+}

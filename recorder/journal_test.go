@@ -3,6 +3,7 @@ package main
 import (
 	"bytes"
 	"encoding/binary"
+	"hash/crc32"
 	"os"
 	"path/filepath"
 	"testing"
@@ -93,9 +94,10 @@ func TestJournalTornTailAndCompleteCorruption(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
-	var hdr [8]byte
+	var hdr [frameHeaderSize]byte
 	binary.BigEndian.PutUint32(hdr[:4], 300)
-	binary.BigEndian.PutUint32(hdr[4:], 1000)
+	binary.BigEndian.PutUint32(hdr[4:8], 1000)
+	binary.BigEndian.PutUint32(hdr[8:12], crc32.ChecksumIEEE(hdr[:8]))
 	_, _ = f.Write(hdr[:])
 	_, _ = f.Write([]byte{1, 2, 3})
 	f.Close()
@@ -106,6 +108,14 @@ func TestJournalTornTailAndCompleteCorruption(t *testing.T) {
 	p, e := h.page("", "", "health", "", 10, nil)
 	if e != nil || len(p["events"].([]Event)) != 1 || p["events"].([]Event)[0].ID != old.ID {
 		t.Fatal("complete row lost", e)
+	}
+	tails, e := filepath.Glob(h.path + ".torn-*")
+	if e != nil || len(tails) != 1 {
+		t.Fatal("original torn suffix not preserved", e)
+	}
+	suffix, e := os.ReadFile(tails[0])
+	if e != nil || !bytes.Equal(suffix, append(hdr[:], 1, 2, 3)) {
+		t.Fatal("preserved suffix differs", e)
 	}
 	c, e := h.page("", "", "coverage", "", 10, nil)
 	if e != nil || len(c["events"].([]Event)) != 1 || c["events"].([]Event)[0].Data["reason"] != "torn_frame_recovered" {
@@ -172,6 +182,8 @@ func TestObservedCounterAggregationNeverAssignsUncertainIntervals(t *testing.T) 
 	from := timestamp(base)
 	to := timestamp(base.Add(10 * time.Minute))
 	var events []row
+	covered := timestamp(base.Add(-2 * time.Minute))
+	events = append(events, h.event("coverage", covered, covered, "coverage:connections", Data{"stream": "connections", "state": "ok"}))
 	add := func(id string, minutes int, start, leaf string, down uint64) {
 		ts := timestamp(base.Add(time.Duration(minutes) * time.Minute))
 		events = append(events, h.event("connection", ts, ts, "conn:"+id, Data{"connectionId": id, "start": start, "chains": []string{leaf, "Smart", "AI"}, "providerChains": []string{"airport", "", ""}, "upload": uint64(0), "download": down}))

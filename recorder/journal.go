@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"hash/crc32"
 	"io"
 	"os"
 	"path/filepath"
@@ -17,9 +18,9 @@ import (
 )
 
 const (
-	journalMagic      = "ZRJ2\r\n"
+	journalMagic      = "ZRJ3\r\n"
 	journalHeaderSize = len(journalMagic) + sha256.Size
-	frameHeaderSize   = 8
+	frameHeaderSize   = 12
 	frameRawLimit     = 1 << 20
 	frameTarget       = 256 << 10
 )
@@ -31,6 +32,7 @@ type journalFrame struct {
 	kinds                    uint16
 	count                    int
 	bloom                    []uint64
+	duplicates               bool
 }
 
 func kindBit(k string) uint16 {
@@ -75,9 +77,8 @@ func (f *journalFrame) maybe(hash [12]byte) bool {
 }
 func (f *journalFrame) observe(v row) {
 	if len(f.bloom) > 0 {
-		if hash, ok := eventHash(v.ID); ok {
-			f.bloomLocations(hash, func(k uint64) bool { f.bloom[k/64] |= 1 << (k % 64); return true })
-		}
+		hash := lookupHash(v.ID)
+		f.bloomLocations(hash, func(k uint64) bool { f.bloom[k/64] |= 1 << (k % 64); return true })
 	}
 
 	if f.min == "" || v.Observed < f.min {
@@ -105,6 +106,14 @@ func parseRow(line []byte, id string) (row, error) {
 	if e := d.Decode(&v); e != nil || v.Backend != id || len(v.Observed) < 10 || v.ID == "" || v.Data == nil || d.Decode(&struct{}{}) != io.EOF {
 		return v, errors.New("invalid journal record")
 	}
+	// Logical ordering is defined on the recorder's fixed UTC timestamp
+	// representation. An unorderable legacy record is preserved untouched
+	// rather than silently misordered during migration.
+	at, ae := date(v.At)
+	observed, oe := date(v.Observed)
+	if ae != nil || oe != nil || at != v.At || observed != v.Observed {
+		return v, errors.New("noncanonical journal timestamp")
+	}
 	v.bytes = len(line)
 	return v, nil
 }
@@ -113,7 +122,7 @@ func parseRow(line []byte, id string) (row, error) {
 // length protects even a corrupt file from allocating a decompression bomb.
 var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
 
-func writeFrame(w io.Writer, raw []byte) (int64, error) {
+func writeFrame(w io.Writer, raw []byte, remaining ...int64) (int64, error) {
 	if len(raw) == 0 {
 		return 0, nil
 	}
@@ -132,7 +141,12 @@ func writeFrame(w io.Writer, raw []byte) (int64, error) {
 	}
 	var hdr [frameHeaderSize]byte
 	binary.BigEndian.PutUint32(hdr[:4], uint32(compressed.Len()))
-	binary.BigEndian.PutUint32(hdr[4:], uint32(len(raw)))
+	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(raw)))
+	binary.BigEndian.PutUint32(hdr[8:12], crc32.ChecksumIEEE(hdr[:8]))
+	frameSize := int64(frameHeaderSize + compressed.Len())
+	if len(remaining) > 0 && frameSize > remaining[0] {
+		return 0, errors.New("compressed frame exceeds remaining migration budget; original left untouched")
+	}
 	if _, e := w.Write(hdr[:]); e != nil {
 		return 0, e
 	}
@@ -151,7 +165,10 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 	if _, e := r.ReadAt(hdr[:], offset); e != nil {
 		return f, e
 	}
-	n, raw := int64(binary.BigEndian.Uint32(hdr[:4])), int64(binary.BigEndian.Uint32(hdr[4:]))
+	if binary.BigEndian.Uint32(hdr[8:12]) != crc32.ChecksumIEEE(hdr[:8]) {
+		return f, errors.New("journal frame header checksum mismatch")
+	}
+	n, raw := int64(binary.BigEndian.Uint32(hdr[:4])), int64(binary.BigEndian.Uint32(hdr[4:8]))
 	if n <= 0 || n > frameRawLimit+65536 || raw <= 0 || raw > frameRawLimit {
 		return f, errors.New("invalid journal frame size")
 	}
@@ -162,7 +179,9 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 	if f.size > remaining {
 		return f, io.ErrUnexpectedEOF
 	}
-	z, e := gzip.NewReader(io.NewSectionReader(r, offset+frameHeaderSize, n))
+	section := io.NewSectionReader(r, offset+frameHeaderSize, n)
+	input := bufio.NewReader(section)
+	z, e := gzip.NewReader(input)
 	if e != nil {
 		return f, fmt.Errorf("invalid journal gzip header: %w", e)
 	}
@@ -170,6 +189,10 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 	z.Multistream(false)
 	br := bufio.NewReader(io.LimitReader(z, raw+1))
 	var total int64
+	var local map[string]bool
+	if buildIndex {
+		local = map[string]bool{}
+	}
 	for {
 		line, err := br.ReadBytes('\n')
 		total += int64(len(line))
@@ -183,6 +206,13 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 			v, e := parseRow(line, id)
 			if e != nil {
 				return f, e
+			}
+			v.frameOffset, v.ordinal = f.offset, f.count
+			if buildIndex {
+				if local[v.ID] {
+					f.duplicates = true
+				}
+				local[v.ID] = true
 			}
 			f.observe(v)
 			if visit != nil {
@@ -200,6 +230,10 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 	}
 	if total != raw {
 		return f, errors.New("journal frame raw length mismatch")
+	}
+	consumed, e := section.Seek(0, io.SeekCurrent)
+	if e != nil || consumed-int64(input.Buffered()) != n {
+		return f, errors.New("journal frame compressed length mismatch")
 	}
 	return f, nil
 }
@@ -266,8 +300,13 @@ func migrateJournal(path, legacy, id string, budget int64) error {
 	if e != nil {
 		return e
 	}
-	if st.Size() > 2*budget+(4<<20) {
+	if st.Size() > 1<<30+(4<<20) {
 		return errors.New("legacy journal exceeds migration safety ceiling; increase budget explicitly")
+	}
+	// The original remains on disk; reserve space for the full bounded
+	// candidate plus one maximum compaction scratch file.
+	if e = ensureScratch(filepath.Dir(path), 2*budget); e != nil {
+		return e
 	}
 	expected, e := fileSHA(legacy)
 	if e != nil {
@@ -286,18 +325,16 @@ func migrateJournal(path, legacy, id string, budget int64) error {
 	var raw bytes.Buffer
 	size := int64(journalHeaderSize)
 	var sourceRows int
-	flush := func() error { n, e := writeFrame(dst, raw.Bytes()); size += n; raw.Reset(); return e }
+	flush := func() error { n, e := writeFrame(dst, raw.Bytes(), budget-size); size += n; raw.Reset(); return e }
 	for {
-		line, err := br.ReadBytes('\n')
+		line, err := readBoundedLine(br)
 		if err == io.EOF && len(line) == 0 {
 			break
 		}
 		if err != nil {
 			return errors.New("legacy journal has an incomplete row; original left untouched")
 		}
-		if len(line) > frameRawLimit {
-			return errors.New("legacy record exceeds frame ceiling; original left untouched")
-		}
+
 		if _, e = parseRow(line, id); e != nil {
 			return e
 		}
@@ -352,6 +389,83 @@ func migrateJournal(path, legacy, id string, budget int64) error {
 	return e
 }
 
+// ReadSlice fragments are bounded before copying. Treat a missing newline
+// as an incomplete legacy row rather than allocating an arbitrarily long line.
+func readBoundedLine(br *bufio.Reader) ([]byte, error) {
+	var line []byte
+	for {
+		fragment, e := br.ReadSlice('\n')
+		if len(line)+len(fragment) > frameRawLimit {
+			return nil, errors.New("legacy record exceeds frame ceiling; original left untouched")
+		}
+		line = append(line, fragment...)
+		if e != bufio.ErrBufferFull {
+			return line, e
+		}
+	}
+}
+
+func ensureScratch(dir string, bytes int64) error {
+	free, e := availableSpace(dir)
+	if e != nil {
+		return fmt.Errorf("cannot check journal scratch space: %w", e)
+	}
+	if bytes < 0 || uint64(bytes) > free {
+		return errors.New("insufficient free space for journal scratch; original left untouched")
+	}
+	return nil
+}
+
+// Preserve the exact physical suffix before any automatic tail repair. The
+// suffix contains only this backend's private journal bytes and is not queried.
+func preserveTornTail(path string, offset, length int64) error {
+	if length <= 0 || length > frameRawLimit+65536+frameHeaderSize {
+		return errors.New("unexpected damaged tail length; original left untouched")
+	}
+	if e := ensureScratch(filepath.Dir(path), length); e != nil {
+		return e
+	}
+	f, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer f.Close()
+	s := io.NewSectionReader(f, offset, length)
+	hash := sha256.New()
+	if _, e = io.Copy(hash, s); e != nil {
+		return e
+	}
+	name := fmt.Sprintf("%s.torn-%x", path, hash.Sum(nil))
+	if _, e = os.Stat(name); e == nil {
+		old, e := fileSHA(name)
+		if e != nil || !bytes.Equal(old[:], hash.Sum(nil)) {
+			return errors.New("existing tail preservation file differs; original left untouched")
+		}
+		return nil
+	} else if !os.IsNotExist(e) {
+		return e
+	}
+	tmp, e := os.CreateTemp(filepath.Dir(path), ".recorder-tail-*")
+	if e != nil {
+		return e
+	}
+	defer tmp.Close()
+	defer os.Remove(tmp.Name())
+	if _, e = s.Seek(0, io.SeekStart); e != nil {
+		return e
+	}
+	if _, e = io.Copy(tmp, s); e != nil {
+		return e
+	}
+	if e = tmp.Sync(); e != nil {
+		return e
+	}
+	if e = tmp.Close(); e != nil {
+		return e
+	}
+	_, e = publishJournal(tmp.Name(), name)
+	return e
+}
 func validateLegacy(path string, expected [sha256.Size]byte) error {
 	_, e := os.Stat(path)
 	if os.IsNotExist(e) {
@@ -399,11 +513,17 @@ func scanFrames(f *os.File, id string, repairTail bool, visit func(row) error) (
 }
 
 func appendRawBatch(w io.Writer, rows []row) (int64, error) {
+	return appendBatch(w, len(rows), func(i int) []byte { return encoded(rows[i]) })
+}
+func appendEncodedBatch(w io.Writer, lines [][]byte) (int64, error) {
+	return appendBatch(w, len(lines), func(i int) []byte { return lines[i] })
+}
+func appendBatch(w io.Writer, count int, lineAt func(int) []byte) (int64, error) {
 	var raw bytes.Buffer
 	var size int64
 	flush := func() error { n, e := writeFrame(w, raw.Bytes()); size += n; raw.Reset(); return e }
-	for _, v := range rows {
-		line := encoded(v)
+	for i := 0; i < count; i++ {
+		line := lineAt(i)
 		if len(line)+1 > frameRawLimit {
 			return size, errors.New("event exceeds journal frame ceiling")
 		}

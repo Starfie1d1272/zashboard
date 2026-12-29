@@ -39,3 +39,11 @@ func publishJournal(src, dst string) (bool, error) {
 	}
 	return true, e
 }
+
+func availableSpace(dir string) (uint64, error) {
+	var stat syscall.Statfs_t
+	if e := syscall.Statfs(dir, &stat); e != nil {
+		return 0, e
+	}
+	return uint64(stat.Bavail) * uint64(stat.Bsize), nil
+}

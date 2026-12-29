@@ -161,7 +161,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "explicit_aggregate_window_up_to_24h_required")
 				return
 			}
-			reply(w, 200, h.aggregate(from, to, filters))
+			reply(w, 200, h.aggregate(from, to, filters, s.c.Interval))
 			return
 		}
 		res, e := h.page(from, to, q.Get("kind"), q.Get("cursor"), limit, filters)
@@ -225,7 +225,11 @@ func (h *history) receipt(o operation) (int, error) {
 	h.Lock()
 	defer h.Unlock()
 	id := "op:" + o.ID
-	if old, ok := h.ids[id]; ok {
+	old, ok, e := h.latest(id)
+	if e != nil {
+		return 503, errors.New("journal_unavailable")
+	}
+	if ok {
 		if old.Data["action"] != o.Action || old.At != at || old.Data["group"] != d["group"] || old.Data["requested"] != d["requested"] {
 			return 409, errors.New("operation_conflict")
 		}

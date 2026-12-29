@@ -82,27 +82,32 @@ type routeBucket struct {
 	Excluded      int    `json:"unattributedIntervalsOrBaselines"`
 }
 type connectionPoint struct {
-	at, start, route string
-	upload, download uint64
+	at, start, route                      string
+	upload, download                      uint64
+	matched, ambiguous, reset, reappeared bool
+	epoch                                 uint64
+	bucket                                [3]string
 }
 
-func (h *history) aggregate(from, to string, filters map[string]string) Data {
+func (h *history) aggregate(from, to string, filters map[string]string, intervalSeconds ...int) Data {
 	h.Lock()
 	defer h.Unlock()
 	start, _ := time.Parse(time.RFC3339Nano, from)
-	lookback := timestamp(start.Add(-6 * time.Minute))
-	var frames []journalFrame
-	for _, f := range h.frames {
-		if f.kinds&kindBit("connection") != 0 && f.max >= lookback && f.min <= to {
-			frames = append(frames, f)
-		}
+	interval := 30
+	if len(intervalSeconds) > 0 && intervalSeconds[0] > 0 {
+		interval = intervalSeconds[0]
 	}
-	// Connection blocks preserve commit order. Guard against wall-clock
-	// reversals and reused IDs rather than assigning an invented delta.
+	grace := 5*time.Minute + 2*time.Duration(interval)*time.Second
+	lookback := timestamp(start.Add(-grace))
 	state := map[string]connectionPoint{}
+	pending := map[string]connectionPoint{}
+	limit := 32768
+	if h.budget <= 8<<20 {
+		limit = 8192
+	}
 	buckets := map[[3]string]*routeBucket{}
 	overflow := &routeBucket{Overflow: true}
-	samples, omitted, badCounters, changedRoute, outOfOrder, reset := 0, 0, 0, 0, 0, 0
+	samples, omitted, badCounters, changedRoute, outOfOrder, reset, filterBoundary, gap := 0, 0, 0, 0, 0, 0, 0, 0
 	saturated := false
 	add := func(dst *uint64, n uint64) {
 		if *dst > math.MaxUint64-n {
@@ -112,93 +117,220 @@ func (h *history) aggregate(from, to string, filters map[string]string) Data {
 			*dst += n
 		}
 	}
-	err := h.walk(frames, func(v row) error {
-		if v.Kind != "connection" || v.Observed < lookback || v.Observed > to {
-			return nil
-		}
-		id, _ := v.Data["connectionId"].(string)
-		st, _ := v.Data["start"].(string)
-		up, uok := counter(v.Data["upload"])
-		down, dok := counter(v.Data["download"])
-		match := v.Observed >= from && matchEvent(v, filters)
-		if id == "" || !uok || !dok {
-			if match {
-				badCounters++
+	coverageOK := false
+	coverageStart := ""
+	var epoch uint64
+	pendingAt := ""
+	pendingCoverageBad, pendingCoverageOK, pendingJournalGap := false, false, false
+	flush := func() {
+		if pendingCoverageBad {
+			epoch++
+			coverageOK = false
+			coverageStart = ""
+		} else if pendingCoverageOK {
+			if !coverageOK {
+				coverageStart = pendingAt
 			}
-			return nil
+			coverageOK = true
 		}
-		var chain, providers []string
-		jsonUnmarshalStrings(v.Data["chains"], &chain)
-		jsonUnmarshalStrings(v.Data["providerChains"], &providers)
-		var k [3]string
-		if len(chain) > 0 {
-			k[0] = chain[0]
-			k[2] = chain[len(chain)-1]
-		}
-		if len(providers) > 0 {
-			k[1] = providers[0]
-		}
-		route := string(encoded([][]string{chain, providers}))
-		prev, exists := state[id]
-		stateLimit := 32768
-		if h.budget <= 8<<20 {
-			stateLimit = 8192
-		}
-		if !exists && len(state) >= stateLimit {
-			if match {
-				omitted++
+		if pendingJournalGap {
+			epoch++
+			if coverageOK {
+				coverageStart = pendingAt
 			}
-			return nil
 		}
-		if exists && prev.at >= v.Observed {
-			if match {
+		pendingCoverageBad, pendingCoverageOK, pendingJournalGap = false, false, false
+
+		// An expired point cannot support another continuous interval. Drop
+		// it from the working set instead of retaining all historical IDs.
+		t, _ := time.Parse(time.RFC3339Nano, pendingAt)
+		cut := timestamp(t.Add(-grace))
+		for id, point := range state {
+			if point.at < cut {
+				delete(state, id)
+			}
+		}
+		ids := make([]string, 0, len(pending))
+		for id := range pending {
+			ids = append(ids, id)
+		}
+		sort.Strings(ids)
+		for _, id := range ids {
+			point := pending[id]
+			prev, exists := state[id]
+			if !exists && len(state) >= limit {
+				if point.matched {
+					omitted++
+				}
+				continue
+			}
+			point.epoch = epoch
+			stored := point
+			stored.bucket = [3]string{}
+			state[id] = stored
+			if !point.matched {
+				continue
+			}
+			if point.ambiguous {
 				outOfOrder++
+				continue
 			}
-			return nil
-		}
-		state[id] = connectionPoint{v.Observed, st, route, up, down}
-		if !match {
-			return nil
-		}
-		samples++
-		bucket := buckets[k]
-		if bucket == nil {
-			if len(buckets) >= 256 {
-				bucket = overflow
-			} else {
-				bucket = &routeBucket{Node: k[0], Provider: k[1], Group: k[2]}
-				buckets[k] = bucket
+			samples++
+			k := point.bucket
+			bucket := buckets[k]
+			if bucket == nil {
+				if len(buckets) >= 256 {
+					bucket = overflow
+				} else {
+					bucket = &routeBucket{Node: k[0], Provider: k[1], Group: k[2]}
+					buckets[k] = bucket
+				}
 			}
-		}
-		bucket.Samples++
-		if !exists || prev.route != route || prev.start != st || prev.at < from {
-			bucket.RouteEpisodes++
-		}
-		switch {
-		case exists && prev.start == st && prev.route == route && prev.at >= from && up >= prev.upload && down >= prev.download:
-			bucket.Intervals++
-			add(&bucket.DeltaUpload, up-prev.upload)
-			add(&bucket.DeltaDownload, down-prev.download)
-		case !exists:
-			parsed, e := date(st)
-			if e == nil && parsed >= from && parsed <= v.Observed {
-				bucket.FirstInWindow++
-				add(&bucket.FirstUpload, up)
-				add(&bucket.FirstDownload, down)
-			} else {
+			bucket.Samples++
+			if !exists || prev.route != point.route || prev.start != point.start || prev.at < from || !prev.matched {
+				bucket.RouteEpisodes++
+			}
+			if exists && prev.ambiguous {
+				outOfOrder++
 				bucket.Excluded++
+				continue
 			}
-		default:
-			bucket.Excluded++
-			if prev.route != route {
-				changedRoute++
+			if !exists {
+				parsed, e := date(point.start)
+				if e == nil && parsed < cut {
+					gap++
+				}
+				if e == nil && parsed >= cut && parsed >= from && parsed <= point.at && coverageOK && coverageStart != "" && parsed >= coverageStart && !point.reset && !point.reappeared && (h.oldestDropped == "" || parsed > h.oldestDropped) {
+					bucket.FirstInWindow++
+					add(&bucket.FirstUpload, point.upload)
+					add(&bucket.FirstDownload, point.download)
+				} else {
+					bucket.Excluded++
+				}
+				continue
 			}
-			if prev.start != st || up < prev.upload || down < prev.download {
-				reset++
+			t0, _ := time.Parse(time.RFC3339Nano, prev.at)
+			t1, _ := time.Parse(time.RFC3339Nano, point.at)
+			routeChanged := prev.route != point.route
+			resetObserved := point.reset || point.start == "" || prev.start == "" || prev.start != point.start || point.upload < prev.upload || point.download < prev.download
+			boundary := !prev.matched || prev.at < from
+			gapObserved := !coverageOK || point.reappeared || prev.epoch != point.epoch || t1.Sub(t0) > grace || t1.Sub(t0) <= 0 || (h.oldestDropped != "" && prev.at <= h.oldestDropped)
+			if routeChanged || resetObserved || boundary || gapObserved {
+				bucket.Excluded++
+				if routeChanged {
+					changedRoute++
+				}
+				if resetObserved {
+					reset++
+				}
+				if boundary {
+					filterBoundary++
+				}
+				if gapObserved {
+					gap++
+				}
+				continue
 			}
+			bucket.Intervals++
+			add(&bucket.DeltaUpload, point.upload-prev.upload)
+			add(&bucket.DeltaDownload, point.download-prev.download)
 		}
-		return nil
-	})
+		clear(pending)
+	}
+	// Bounded chronological page merge, not physical frame order. Priority
+	// evidence copied later during compaction may be much older than retained
+	// frames. Process all coverage markers at a timestamp before attributing
+	// any connection intervals at that timestamp.
+	cursor := ""
+	var walkErr error
+	for {
+		events, next, e := h.pageLocked(lookback, to, "", cursor, 512, nil, true, kindBit("connection")|kindBit("coverage"))
+		if e != nil {
+			walkErr = e
+			break
+		}
+		for _, event := range events {
+			v := row{Event: event}
+			if pendingAt != "" && pendingAt != v.Observed {
+				flush()
+			}
+			pendingAt = v.Observed
+			if v.Kind == "coverage" {
+				stream, _ := v.Data["stream"].(string)
+				status, _ := v.Data["state"].(string)
+				if stream == "connections" {
+					if status == "ok" {
+						pendingCoverageOK = true
+					} else {
+						pendingCoverageBad = true
+					}
+				}
+				if stream == "journal" && status != "ok" {
+					pendingJournalGap = true
+				}
+				continue
+			}
+			id, _ := v.Data["connectionId"].(string)
+			st, _ := v.Data["start"].(string)
+			up, uok := counter(v.Data["upload"])
+			down, dok := counter(v.Data["download"])
+			matched := v.Observed >= from && matchEvent(v, filters)
+			if id == "" || !uok || !dok {
+				if matched {
+					badCounters++
+				}
+				continue
+			}
+			// Hash arbitrary identifiers/route descriptions instead of keeping
+			// large historical labels in per-connection state.
+			key := digest(id)
+			if previous, ok := pending[key]; ok {
+				previous.ambiguous = true
+				previous.matched = previous.matched || matched
+				pending[key] = previous
+				if matched {
+					outOfOrder++
+				}
+				continue
+			}
+			if len(pending) >= limit {
+				if matched {
+					omitted++
+				}
+				continue
+			}
+			var chain, providers []string
+			jsonUnmarshalStrings(v.Data["chains"], &chain)
+			jsonUnmarshalStrings(v.Data["providerChains"], &providers)
+			var k [3]string
+			if len(chain) > 0 {
+				k[0] = chain[0]
+				k[2] = chain[len(chain)-1]
+			}
+			if len(providers) > 0 {
+				k[1] = providers[0]
+			}
+			// Bound labels kept in the transient query result. A pathological
+			// label is explicitly omitted from attribution rather than truncated.
+			if len(k[0])+len(k[1])+len(k[2]) > 1024 {
+				if matched {
+					omitted++
+				}
+				continue
+			}
+			route := digest(string(encoded([]any{chain, providers, v.Data["rule"], v.Data["rulePayload"]})))
+			// Start must be a valid timestamp to identify a connection instance.
+			if _, e := date(st); e != nil {
+				st = ""
+			}
+			pending[key] = connectionPoint{at: v.Observed, start: st, route: route, upload: up, download: down, matched: matched, reset: v.Data["counterResetObserved"] == true, reappeared: v.Data["connectionReappeared"] == true, bucket: k}
+		}
+		if next == "" {
+			flush()
+			break
+		}
+		cursor = next
+	}
 	results := make([]*routeBucket, 0, len(buckets)+1)
 	for _, v := range buckets {
 		results = append(results, v)
@@ -216,5 +348,5 @@ func (h *history) aggregate(from, to string, filters map[string]string) Data {
 	if overflow.Samples > 0 {
 		results = append(results, overflow)
 	}
-	return Data{"version": 1, "from": from, "to": to, "filters": filters, "samples": samples, "routes": results, "omittedByQueryLimit": omitted, "invalidCounters": badCounters, "changedRouteIntervalsExcluded": changedRoute, "counterResetIntervalsExcluded": reset, "outOfOrderSamplesExcluded": outOfOrder, "counterOverflow": saturated, "storageError": h.storageError || err != nil, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "interpretation": "Observed counter changes between same-chain samples only. First samples within the window are separate; boundary, route-change, reset and missing intervals are not assigned to a route. Short connections and final counters can be unobserved; these are not total traffic or billing."}
+	return Data{"version": 1, "from": from, "to": to, "filters": filters, "samples": samples, "routes": results, "omittedByQueryLimit": omitted, "invalidCounters": badCounters, "changedRouteIntervalsExcluded": changedRoute, "counterResetIntervalsExcluded": reset, "filterOrWindowBoundariesExcluded": filterBoundary, "coverageOrGapIntervalsExcluded": gap, "outOfOrderSamplesExcluded": outOfOrder, "counterOverflow": saturated, "storageError": h.storageError || walkErr != nil, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "interpretation": "Observed counter changes between same-route and same-rule samples matching both filter endpoints, with continuous coverage and bounded observation gaps. First samples within the window are separate; boundary, route-change, reset, reappearance and missing intervals are not assigned to a route. Short connections and final counters can be unobserved; these are not total traffic or billing."}
 }
