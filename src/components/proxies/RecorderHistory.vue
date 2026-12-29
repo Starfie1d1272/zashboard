@@ -73,6 +73,9 @@
         {{ $t('runtimeGrantFrom', { recorder: pendingRecorderGrant.baseUrl }) }}
       </p>
       <template v-else>
+        <p class="text-base-content/65 text-xs">
+          {{ $t('runtimeInstallHint') }}
+        </p>
         <a
           class="link text-xs"
           :href="runtimeHistoryInstallUrl"

@@ -309,6 +309,7 @@ const zh: LANG_MESSAGE = {
   runtimeBrowserHistory: '浏览器历史',
   runtimeEnable: '启用',
   runtimeIntro: '关闭面板后也会留存更多运行记录，供 Agent 分析。',
+  runtimeInstallHint: 'Mihomo Native 部署后可直接打开配对页面；其他控制器需先在设备上安装记录器。',
   runtimeInstall: 'Recorder 安装指引',
   runtimeRecorderConnected: '记录器已连接',
   runtimeRecorderUnavailable: '记录器不可用 · 显示浏览器历史',

@@ -318,6 +318,7 @@ const ru: LANG_MESSAGE = {
   runtimeBrowserHistory: 'История браузера',
   runtimeEnable: 'Включить',
   runtimeIntro: 'Больше данных для анализа агентом даже после закрытия панели.',
+  runtimeInstallHint: 'Mihomo Native может открыть подключение после установки. Для других контроллеров установите Recorder на их хосте.',
   runtimeInstall: 'Установка Recorder',
   runtimeRecorderConnected: 'Recorder подключён',
   runtimeRecorderUnavailable: 'Recorder недоступен · история браузера',
