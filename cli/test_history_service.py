@@ -50,7 +50,13 @@ import os, signal, subprocess, sys, time
 from pathlib import Path
 home = Path(os.environ['HOME'])
 root = home.parent
-if sys.argv[1] != '--user' or not root.name.startswith('zs-service-'):
+if not root.name.startswith('zs-service-'):
+    raise SystemExit('refusing any non-fixture supervisor action')
+if sys.argv[1] == '--system':
+    assert sys.argv[2:]==['show','zashboard-recorder.service','-p','LoadState']
+    print('LoadState=loaded' if (root/'external-registration').exists() else 'LoadState=not-found')
+    raise SystemExit(0)
+if sys.argv[1] != '--user':
     raise SystemExit('refusing any non-fixture supervisor action')
 action = sys.argv[2]
 unit = home / '.config/systemd/user/zashboard-recorder.service'
@@ -117,7 +123,23 @@ elif action != 'daemon-reload': raise SystemExit('unexpected synthetic superviso
                                   f"http://127.0.0.1:{server.server_port}", "--token-env",
                                   "FIXTURE_CONTROLLER_SECRET"],env=env,capture_output=True,text=True,check=True)
         assert secret not in profile.stdout + profile.stderr
-        call("service","install","--profile","fixture")
+        refused=subprocess.run([binary,"--json","history","service","install","--profile","fixture"],env=env,capture_output=True,text=True,timeout=10)
+        assert refused.returncode==1 and json.loads(refused.stdout)["error"]["code"]=="service_adoption_required"
+        assert not unit.exists()
+        registered=root/"external-registration"
+        registered.touch()
+        external_owner=subprocess.run([binary,"--json","history","service","install","--profile","fixture","--adopt-existing"],env=env,capture_output=True,text=True,timeout=10)
+        assert external_owner.returncode==1 and json.loads(external_owner.stdout)["error"]["code"]=="service_external_owner"
+        registered.unlink()
+        assert not unit.exists()
+        old_config=config.read_bytes()
+        with socket.socket() as external:
+            external.bind(("127.0.0.1",port))
+            external.listen()
+            busy=subprocess.run([binary,"--json","history","service","install","--profile","fixture","--adopt-existing"],env=env,capture_output=True,text=True,timeout=10)
+            assert busy.returncode==1 and json.loads(busy.stdout)["error"]["code"]=="service_endpoint_busy"
+            assert not unit.exists() and config.read_bytes()==old_config
+        call("service","install","--profile","fixture","--adopt-existing")
         assert call("service","status")["data"]["serviceState"] == "active"
         assert call("status","--config",str(config))["data"]["healthy"]
         original_config=config.read_bytes()
@@ -141,6 +163,13 @@ elif action != 'daemon-reload': raise SystemExit('unexpected synthetic superviso
         assert not unit.exists() and config.is_file() and (home / ".local/bin/zashboard-recorder").is_file()
         after=call("verify","--config",str(config),"--id","fixture")["data"]
         assert after["state"]=="verified" and after["rows"]>=check["rows"]
+        # Re-register the deliberately retained configuration only by explicit
+        # adoption; keep its original config and journal intact.
+        call("service","install","--adopt-existing")
+        assert config.read_bytes()==original_config
+        call("service","uninstall")
+        again=call("verify","--config",str(config),"--id","fixture")["data"]
+        assert again["state"]=="verified" and again["rows"]>=after["rows"]
     finally:
         subprocess.run([str(manager),"--user","stop"],env=env,timeout=10)
         server.shutdown()

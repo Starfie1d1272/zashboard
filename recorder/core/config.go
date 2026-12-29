@@ -21,6 +21,8 @@ const addr = "127.0.0.1:9877"
 
 var validID = regexp.MustCompile("^[a-zA-Z0-9_-]{1,100}$")
 
+func ValidBackendID(id string) bool { return validID.MatchString(id) }
+
 type Backend struct {
 	ID          string   `json:"id"`
 	URL         string   `json:"url"`
@@ -76,6 +78,19 @@ func browserOrigin(s string) bool {
 	v, e := safeURL(s)
 	u, _ := url.Parse(v)
 	return e == nil && v == s && u.Path == "" && (u.Scheme == "https" || u.Hostname() == "localhost" || net.ParseIP(u.Hostname()).IsLoopback())
+}
+
+// ConfiguredListen returns only the validated local service endpoint, never
+// the private backend credentials. Missing config uses the Recorder default.
+func ConfiguredListen(path string) (string, error) {
+	c, e := readConfig(path)
+	if os.IsNotExist(e) {
+		return addr, nil
+	}
+	if e != nil {
+		return "", e
+	}
+	return c.Listen, nil
 }
 func defaultPath() string {
 	p, e := os.UserConfigDir()

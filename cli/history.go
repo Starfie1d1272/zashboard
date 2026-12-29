@@ -113,6 +113,15 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 	if !oneOf(args[0], "init", "add", "config", "serve", "status", "doctor", "capabilities", "diagnose", "overview", "query", "verify", "migration-check", "export-legacy", "pair", "pair-status", "version") {
 		return invalid("history", historyHelp)
 	}
+	if oneOf(args[len(args)-1], "--help", "-h") {
+		text := historyCommandHelp[args[0]]
+		return verified("help", "", map[string]string{"help": text}, text)
+	}
+	managed := args[0] == "pair" && hasTrueHistoryFlag(args[1:], "managed-link")
+	pairLink := args[0] == "pair" && hasTrueHistoryFlag(args[1:], "link")
+	if args[0] == "pair" && !managed && !pairLink {
+		return invalid(op, "Request --managed-link or --link for a one-use authorization URL; the unified CLI does not emit long-lived raw pairing tokens")
+	}
 	streaming := false
 	if args[0] == "query" && !oneOf(args[len(args)-1], "--help", "-h") {
 		for _, arg := range args[1:] {
@@ -149,7 +158,17 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 	}
 	if e != nil {
 		var err *commandError
-		if recorder.ExitCode(e) == 3 {
+		if args[0] == "pair-status" && data != nil {
+			var status struct {
+				State string `json:"state"`
+			}
+			_ = json.Unmarshal(raw, &status)
+			if status.State == "expired" {
+				err = failure("pairing_expired", "Recorder authorization expired; explicitly issue a new link")
+			} else {
+				err = unknown("pairing_unconfirmed", "Recorder has not confirmed the browser binding; inspect pair-status before issuing another link")
+			}
+		} else if recorder.ExitCode(e) == 3 {
 			err = unknown("recorder_degraded", "One or more configured Recorder backends are unavailable or degraded")
 		} else {
 			message := feedbackText(redactRuntimeString(e.Error(), a.controllerToken))
@@ -166,6 +185,13 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 			}
 		}
 		return r
+	}
+	if managed || pairLink {
+		pair, ok := decodePairOutput(raw, managed)
+		if !ok {
+			return failed(op, "", unknown("pairing_output", "Recorder may have issued a grant but returned an unusable link; inspect pair-status before retrying"))
+		}
+		return result{Operation: op, State: "accepted", Data: pair, human: pair.URL}
 	}
 	human := string(raw)
 	if human == "" {

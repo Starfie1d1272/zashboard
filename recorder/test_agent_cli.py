@@ -85,6 +85,19 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         f"http://127.0.0.1:{server.server_port}", "--secret-env", "FIXTURE_CONTROLLER_SECRET", "--connections")
     assert json.loads(run("config", "list", "--config", config))["backends"][0]["id"] == "fixture"
     assert json.loads(run("config", "set", "--config", config, "--interval", "1"))["changed"] is False
+    if integrated:
+        concise = subprocess.run(command("status","--help"),capture_output=True,text=True,env=env,check=True)
+        help_text = json.loads(concise.stdout)["data"]["help"]
+        assert "--id" in help_text and "--url" in help_text and "--connections" not in help_text
+        raw_pair = subprocess.run(command("pair","--config",config,"--id","fixture","--origin","http://127.0.0.1:12345"),capture_output=True,text=True,env=env)
+        assert raw_pair.returncode==2 and secret not in raw_pair.stdout+raw_pair.stderr
+        pair = subprocess.run(command("pair","--config",config,"--id","fixture","--origin","http://127.0.0.1:12345","--managed-link"),capture_output=True,text=True,env=env,check=True)
+        receipt=json.loads(pair.stdout)
+        assert receipt["state"]=="accepted" and "#recorderPair=" in receipt["data"]["url"] and len(receipt["data"]["requestId"])==43
+        assert secret not in pair.stdout+pair.stderr
+        pending=subprocess.run(command("pair-status","--config",config,"--id","fixture","--request-id",receipt["data"]["requestId"]),capture_output=True,text=True,env=env)
+        state=json.loads(pending.stdout)
+        assert pending.returncode==4 and state["state"]=="unknown" and state["data"]["state"]=="issued"
     process = subprocess.Popen(command("serve", "--config", config), env=env,
                                stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     try:
