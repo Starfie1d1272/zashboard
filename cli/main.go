@@ -18,12 +18,13 @@ var buildCommit = "unknown"
 var buildChannel = "development"
 
 type application struct {
-	out, errout     io.Writer
-	in              io.Reader
-	asJSON          bool
-	profileID       string
-	controllerToken string
-	timeout         time.Duration
+	out, errout       io.Writer
+	in                io.Reader
+	asJSON            bool
+	profileID         string
+	controllerToken   string
+	timeout           time.Duration
+	receiptConfigPath func() (string, error) // test seam; production uses canonical private Recorder config
 }
 
 type commandError struct {

@@ -46,3 +46,20 @@ The existing group result is retained with `selectionState` and a separate
 returns partial/exit 4. Per-ID request outcomes and final absence are distinct:
 a 404 followed by absence does not establish that this command closed the ID.
 No automatic reattempt, global close, or real traffic route probe is performed.
+
+## Local Recorder receipts
+
+Actual group select/unpin requests automatically record a best-effort operation
+receipt when the selected HTTP(S) Controller has a unique exact URL/alias match
+in the current account's private canonical local Recorder configuration and the
+running loopback Recorder confirms it supports CLI receipts. Add
+`--no-record-receipt` to opt out. Validation failures or opt-in same-selection
+no-ops never create a receipt. A missing, mismatched, or older service is not
+started, modified or contacted outside that configured local endpoint.
+
+The existing result contains `operationReceipt`; a failed or unconfirmed receipt
+never changes a selection or cleanup outcome. The recorded operation describes
+the actual request outcome and any group readback, not real routing or later
+connection cleanup. Use `history query --id BACKEND --kind operation --source cli-receipt`
+to filter native receipts from browser receipts. No Controller token, read token,
+or receipt token is included in the output. An unconfirmed receipt is not retried.

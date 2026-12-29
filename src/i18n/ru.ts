@@ -403,6 +403,7 @@ const ru: LANG_MESSAGE = {
   },
   runtimeSource: {
     'dashboard-receipt': 'Запрос браузера',
+    'cli-receipt': 'Квитанция CLI',
     'controller-sample': 'Данные контроллера',
     recorder: 'Recorder',
   },

@@ -391,6 +391,7 @@ const zh: LANG_MESSAGE = {
   },
   runtimeSource: {
     'dashboard-receipt': '浏览器回执',
+    'cli-receipt': 'CLI 回执',
     'controller-sample': '控制器样本',
     recorder: '记录器',
   },

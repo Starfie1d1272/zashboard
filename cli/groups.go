@@ -14,11 +14,12 @@ import (
 
 const groupsHelp = `zashboard groups list
 zashboard groups show GROUP
-zashboard groups select GROUP MEMBER [--close-old-connections]
-zashboard groups unpin GROUP
+zashboard groups select GROUP MEMBER [--close-old-connections] [--no-record-receipt]
+zashboard groups unpin GROUP [--no-record-receipt]
 
 Select/unpin verify the Controller's group state, not the route of real traffic.
-Only explicit --close-old-connections snapshots existing group-chain connections before select and closes those IDs after a verified effective member change. No new or unrelated connection is closed. A cleanup failure is reported separately from the successful selection.`
+Only explicit --close-old-connections snapshots existing group-chain connections before select and closes those IDs after a verified effective member change. No new or unrelated connection is closed. A cleanup failure is reported separately from the successful selection.
+Actual select/unpin attempts automatically record a best-effort operation receipt only to a matching configured local Recorder; --no-record-receipt opts out. Receipt status does not change the selection result.`
 const nodesHelp = `zashboard nodes list
 zashboard nodes show NODE
 
@@ -230,9 +231,25 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 		return invalid("groups", groupsHelp)
 	}
 	op := "groups " + args[0]
-	closeOld := args[0] == "select" && len(args) == 4 && args[3] == "--close-old-connections"
-	if closeOld {
-		args = args[:3]
+	closeOld, noReceipt := false, false
+	count := 0
+	if args[0] == "select" {
+		count = 3
+	} else if args[0] == "unpin" {
+		count = 2
+	}
+	if count != 0 && len(args) >= count {
+		for _, flag := range args[count:] {
+			switch {
+			case flag == "--close-old-connections" && args[0] == "select" && !closeOld:
+				closeOld = true
+			case flag == "--no-record-receipt" && !noReceipt:
+				noReceipt = true
+			default:
+				return invalid(op, groupsHelp)
+			}
+		}
+		args = args[:count]
 	}
 	if (args[0] == "list" && len(args) != 1) || (oneOf(args[0], "show", "unpin") && len(args) != 2) ||
 		(args[0] == "select" && len(args) != 3) || !oneOf(args[0], "list", "show", "select", "unpin") {
@@ -269,10 +286,17 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 		}
 		return verified(op, p.ID, before, fmt.Sprintf("%q (%s): current %s", before.Name, before.Type, current))
 	}
-	if closeOld {
-		return selectGroupWithOldConnections(ctx, c, op, p.ID, args, before)
+	var attempt *groupOperationAttempt
+	if !noReceipt {
+		attempt = &groupOperationAttempt{}
 	}
-	return mutateGroup(ctx, c, op, p.ID, args, before)
+	var r result
+	if closeOld {
+		r = selectGroupWithOldConnections(ctx, c, op, p.ID, args, before, attempt)
+	} else {
+		r = mutateGroup(ctx, c, op, p.ID, args, before, attempt)
+	}
+	return a.finishGroupReceipt(ctx, p, c, attempt, noReceipt, r)
 }
 
 func validateGroupMutation(args []string, before proxyResource) *commandError {
@@ -296,7 +320,7 @@ func validateGroupMutation(args []string, before proxyResource) *commandError {
 	return nil
 }
 
-func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource) result {
+func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource, attempt *groupOperationAttempt) result {
 	if e := validateGroupMutation(args, before); e != nil {
 		return failed(op, id, e)
 	}
@@ -306,9 +330,12 @@ func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args [
 	if args[0] == "select" {
 		method, body = http.MethodPut, map[string]string{"name": args[2]}
 	}
+	attempt.begin(ctx, args, before)
 	if e := c.request(ctx, method, []string{"proxies", before.Name}, nil, body, nil); e != nil {
+		attempt.rejected(e)
 		return failed(op, id, runtimeMutationError(e, "Controller does not expose this policy group mutation"))
 	}
+	attempt.accepted()
 	ev := []readEvidence{{method, "/proxies/{group}", "accepted"}}
 	after, e := readPolicyGroup(ctx, c, before.Name)
 	if e != nil || before.Type != after.Type {
@@ -316,6 +343,7 @@ func mutateGroup(ctx context.Context, c *controllerClient, op, id string, args [
 		r.Evidence = append(ev, readEvidence{"GET", "/group/{group}", "unknown"})
 		return r
 	}
+	attempt.observe(after)
 	want := ""
 	if method == http.MethodPut {
 		want = args[2]

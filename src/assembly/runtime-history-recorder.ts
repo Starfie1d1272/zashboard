@@ -27,7 +27,7 @@ const EVENT_KINDS = [
 ] as const
 export type RecorderEventKind = (typeof EVENT_KINDS)[number]
 export const recorderEventKinds = EVENT_KINDS
-const SOURCES = ['dashboard-receipt', 'controller-sample', 'recorder'] as const
+const SOURCES = ['dashboard-receipt', 'cli-receipt', 'controller-sample', 'recorder'] as const
 export type RecorderSource = (typeof SOURCES)[number]
 export const recorderSources = SOURCES
 
