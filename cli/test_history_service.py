@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 
 binary = str(Path(sys.argv[1]).resolve())
 if sys.platform != "linux":
@@ -59,6 +60,7 @@ if sys.argv[1] == '--system':
 if sys.argv[1] != '--user':
     raise SystemExit('refusing any non-fixture supervisor action')
 action = sys.argv[2]
+with (root / "service-events").open("a") as log: log.write(action + "\\n")
 unit = home / '.config/systemd/user/zashboard-recorder.service'
 binary = home / '.local/bin/zashboard-recorder'
 config = Path(os.environ['XDG_CONFIG_HOME']) / 'zashboard-recorder/config.json'
@@ -96,6 +98,12 @@ if action == 'show':
 elif action == 'is-active': raise SystemExit(0 if pid() else 1)
 elif action == 'is-enabled': raise SystemExit(0 if enabled.exists() else 1)
 elif action == 'start':
+    if (root/'pause-start').exists():
+        (root/'start-entered').touch()
+        for _ in range(200):
+            if not (root/'pause-start').exists(): break
+            time.sleep(0.05)
+        else: raise SystemExit('fixture pause timed out')
     if pid() is None:
         process = subprocess.Popen([str(binary),'serve','--config',str(config)], stdin=subprocess.DEVNULL,stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL,start_new_session=True)
         pidfile.write_text(str(process.pid))
@@ -157,12 +165,35 @@ elif action != 'daemon-reload': raise SystemExit('unexpected synthetic superviso
         check=call("verify","--config",str(config),"--id","fixture")["data"]
         assert check["state"] == "verified" and check["rows"] > 0
         assert call("service","start")["data"]["serviceState"] == "active"
-        call("service","update")
+        pause=root/"pause-start"
+        pause.touch()
+        update=subprocess.Popen([binary,"--json","history","service","update"],env=env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
+        try:
+            deadline=time.monotonic()+15
+            while not (root/"start-entered").exists():
+                assert update.poll() is None and time.monotonic()<deadline
+                time.sleep(0.05)
+            before=(root/"service-events").read_bytes()
+            concurrent=subprocess.run([binary,"--json","history","service","stop"],env=env,capture_output=True,text=True,timeout=10)
+            assert concurrent.returncode==1 and json.loads(concurrent.stdout)["error"]["code"]=="service_busy"
+            assert (root/"service-events").read_bytes()==before
+        finally:
+            pause.unlink(missing_ok=True)
+            out,err=update.communicate(timeout=75)
+        assert update.returncode==0 and json.loads(out)["state"]=="verified", (out,err)
         assert config.read_bytes()==original_config and unit.read_bytes()==original_unit
         assert call("service","uninstall")["data"]["serviceState"] == "not-installed"
         assert not unit.exists() and config.is_file() and (home / ".local/bin/zashboard-recorder").is_file()
         after=call("verify","--config",str(config),"--id","fixture")["data"]
         assert after["state"]=="verified" and after["rows"]>=check["rows"]
+        journal=config.parent/"history"
+        retained={str(f.relative_to(journal)):f.read_bytes() for f in journal.rglob("*") if f.is_file() and not f.name.endswith(".lock")}
+        registered.touch()
+        denied=subprocess.run([binary,"--json","history","service","install","--adopt-existing"],env=env,capture_output=True,text=True,timeout=10)
+        assert denied.returncode==1 and json.loads(denied.stdout)["error"]["code"]=="service_external_owner"
+        registered.unlink()
+        assert not unit.exists() and config.read_bytes()==original_config
+        assert retained=={str(f.relative_to(journal)):f.read_bytes() for f in journal.rglob("*") if f.is_file() and not f.name.endswith(".lock")}
         # Re-register the deliberately retained configuration only by explicit
         # adoption; keep its original config and journal intact.
         call("service","install","--adopt-existing")
