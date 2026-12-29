@@ -9,16 +9,23 @@ import (
 	"strings"
 )
 
-const connectionsHelp = "zashboard connections list\nzashboard connections watch [--duration 10s] [--limit 10] [--interval 1s]\nzashboard connections close ID | --all\nzashboard connections penalize ID\n\nSmart penalize requests a penalty and disconnects the named active Smart connection. The penalty’s learned effect is not verified."
+const connectionsHelp = "zashboard connections list [FILTERS]\nzashboard connections watch [--duration 10s] [--limit 10] [--interval 1s]\nzashboard connections close ID [ID ...] | --all | FILTERS\nzashboard connections penalize ID\n\nFilters: --host TEXT --sniff-host TEXT --source-ip IP --destination-ip IP --process TEXT --rule TEXT --chain EXACT_NAME --match TEXT --regex PATTERN. All specified filters must match; TEXT is a literal case-insensitive substring, IP and chain exact. --regex is explicit Go RE2 (case-sensitive unless (?i)). Filtered close uses a fixed current snapshot, never the global close endpoint.\n\nSmart penalize requests a penalty and disconnects the named active Smart connection. The penalty’s learned effect is not verified."
 
 var connectionID = regexp.MustCompile("^[A-Za-z0-9_-]{1,128}$")
 
 type connectionIdentity struct {
-	ID       string `json:"id"`
-	Metadata struct {
+	ID          string   `json:"id"`
+	Chains      []string `json:"chains"`
+	Rule        string   `json:"rule"`
+	RulePayload string   `json:"rulePayload"`
+	Metadata    struct {
 		SmartTarget   string `json:"smartTarget"`
 		Host          string `json:"host"`
 		DestinationIP string `json:"destinationIP"`
+		SniffHost     string `json:"sniffHost"`
+		SourceIP      string `json:"sourceIP"`
+		Process       string `json:"process"`
+		ProcessPath   string `json:"processPath"`
 	} `json:"metadata"`
 }
 
@@ -75,6 +82,10 @@ func (a *application) connectionsCommand(ctx context.Context, args []string) res
 	op := "connections " + args[0]
 	if args[0] == "watch" {
 		return a.watchCommand(ctx, "connections", args[1:])
+	}
+	if args[0] == "list" && len(args) > 1 ||
+		args[0] == "close" && (len(args) > 2 || len(args) == 2 && strings.HasPrefix(args[1], "--") && args[1] != "--all") {
+		return a.connectionSelectionCommand(ctx, args)
 	}
 	list, penalize := args[0] == "list", args[0] == "penalize"
 	if (list && len(args) != 1) || (!list && len(args) != 2) {
