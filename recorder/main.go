@@ -13,6 +13,7 @@ import (
 	"os"
 	"os/signal"
 	"path/filepath"
+	"runtime/debug"
 	"slices"
 	"sync"
 	"syscall"
@@ -22,14 +23,30 @@ import (
 func main() {
 	if e := cmd(os.Args[1:], os.Stdout); e != nil {
 		fmt.Fprintln(os.Stderr, "zashboard-recorder:", e)
+		var failure *cliFailure
+		if errors.As(e, &failure) {
+			os.Exit(failure.Code)
+		}
 		os.Exit(1)
 	}
 }
 func cmd(args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return errors.New("expected init, add, pair, pair-status, serve, query, export-legacy or version")
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" || args[0] == "help" {
+		_, e := fmt.Fprintln(out, `zashboard-recorder: native runtime history CLI
+Commands: init add config serve status doctor capabilities diagnose overview query verify migration-check export-legacy pair pair-status version
+Use COMMAND --help for options. 'status' exits 3 on unavailable/degraded collection.`)
+		return e
+	}
+	switch args[0] {
+	case "status", "doctor", "capabilities", "diagnose", "overview":
+		return agentReadCommand(args, out)
+	case "config":
+		return configCommand(args[1:], out)
+	case "verify", "migration-check":
+		return offlineCheckCommand(args, out)
 	}
 	f := flag.NewFlagSet(args[0], flag.ContinueOnError)
+	f.SetOutput(out)
 	p := f.String("config", defaultPath(), "private Recorder configuration")
 	id := f.String("id", "", "stable backend ID")
 	u := f.String("url", "", "Controller base (add), Recorder base (query)")
@@ -48,6 +65,8 @@ func cmd(args []string, out io.Writer) error {
 	to := f.String("to", "", "RFC3339 end")
 	limit := f.Int("limit", 100, "page size")
 	cur := f.String("cursor", "", "opaque next cursor")
+	all := f.Bool("all", false, "stream all pages as JSONL within one fixed upper time bound")
+	versionJSON := f.Bool("json", false, "machine-readable version and build metadata")
 	aggregate := f.Bool("aggregate", false, "aggregate observed connection counter deltas for --from and --to")
 	exportPath := f.String("output", "", "new offline JSONL export path (export-legacy)")
 	filters := map[string]*string{}
@@ -59,12 +78,18 @@ func cmd(args []string, out io.Writer) error {
 	listen := f.String("listen", addr, "loopback listener")
 	base := f.String("public-base", "", "explicit HTTPS reverse proxy endpoint of this Recorder")
 	if e := f.Parse(args[1:]); e != nil {
+		if errors.Is(e, flag.ErrHelp) {
+			return nil
+		}
 		return e
 	}
 	if f.NArg() != 0 {
 		return errors.New("unexpected positional argument")
 	}
 	if args[0] == "version" {
+		if *versionJSON {
+			return json.NewEncoder(out).Encode(buildMetadata())
+		}
 		fmt.Fprintln(out, "1.0.0 (protocol v1)")
 		return nil
 	}
@@ -87,7 +112,7 @@ func cmd(args []string, out io.Writer) error {
 	}
 	var c Config
 	var e error
-	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && (args[0] != "query" || *u == "") {
+	if args[0] != "add" && args[0] != "pair" && args[0] != "pair-status" && args[0] != "query" && args[0] != "serve" {
 		c, e = readConfig(*p)
 		if e != nil {
 			return e
@@ -207,7 +232,7 @@ func cmd(args []string, out io.Writer) error {
 	case "pair-status":
 		return pairStatus(*p, *id, *requestID, *wait, out)
 	case "serve":
-		return serve(*p, c)
+		return serve(*p)
 	case "export-legacy":
 		b, e := backend(c, *id)
 		if e != nil {
@@ -223,43 +248,20 @@ func cmd(args []string, out io.Writer) error {
 		_, e = fmt.Fprintln(out, "Verified retained history exported; existing files unchanged.")
 		return e
 	case "query":
-		if !validID.MatchString(*id) {
-			return errors.New("invalid stable backend ID")
+		suppliedConfig := false
+		f.Visit(func(x *flag.Flag) {
+			if x.Name == "config" {
+				suppliedConfig = true
+			}
+		})
+		client, e := makeReadClient(*p, suppliedConfig, *u, *tok, *id)
+		if e != nil {
+			return e
 		}
-		var t, v string
-		if *u == "" {
-			if *tok != "" {
-				return errors.New("--token-env requires --url")
-			}
-			b, e := backend(c, *id)
-			if e != nil {
-				return e
-			}
-			v = "http://" + c.Listen
-			t = b.Read
-		} else {
-			var suppliedConfig bool
-			f.Visit(func(x *flag.Flag) {
-				if x.Name == "config" {
-					suppliedConfig = true
-				}
-			})
-			if suppliedConfig {
-				return errors.New("--url is mutually exclusive with --config")
-			}
-			v, e = safeURL(*u)
-			if e != nil {
-				return e
-			}
-			parsed, _ := url.Parse(v)
-			if parsed.Scheme != "https" && parsed.Hostname() != "localhost" && !net.ParseIP(parsed.Hostname()).IsLoopback() {
-				return errors.New("remote read tokens require HTTPS")
-			}
-			t = os.Getenv(*tok)
-			if t == "" {
-				return errors.New("read token environment variable missing")
-			}
+		if *all && *aggregate {
+			return errors.New("--all and --aggregate are mutually exclusive")
 		}
+
 		q := url.Values{}
 		for k, s := range map[string]string{"kind": *kind, "from": *from, "to": *to, "limit": fmt.Sprint(*limit), "cursor": *cur} {
 			if s != "" {
@@ -276,26 +278,41 @@ func cmd(args []string, out io.Writer) error {
 			endpoint = "aggregate"
 			q.Del("limit")
 		}
-		r, e := http.NewRequest("GET", v+"/v1/backends/"+*id+"/"+endpoint+"?"+q.Encode(), nil)
-		if e != nil {
-			return errors.New("invalid request")
+		if *all {
+			return client.queryAll(q, out)
 		}
-		r.Header.Set("Authorization", "Bearer "+t)
-		res, e := transport.Do(r)
-		if e != nil {
-			return errors.New("recorder unreachable")
-		}
-		defer res.Body.Close()
-		if res.StatusCode != 200 {
-			return fmt.Errorf("recorder returned HTTP %d", res.StatusCode)
-		}
-		_, e = io.Copy(out, res.Body)
-		return e
+		return client.get(endpoint, q, out)
+
 	default:
 		return errors.New("unknown command")
 	}
 }
-func serve(path string, c Config) error {
+func buildMetadata() Data {
+	d := Data{"version": "1.0.0", "protocolVersion": 1}
+	if info, ok := debug.ReadBuildInfo(); ok {
+		for _, v := range info.Settings {
+			switch v.Key {
+			case "vcs.revision", "vcs.modified", "vcs.time", "GOOS", "GOARCH":
+				d[v.Key] = v.Value
+			}
+		}
+	}
+	return d
+}
+func serve(path string) error {
+	guard, e := configLock(path)
+	if e != nil {
+		return errors.New("configuration is busy")
+	}
+	defer func() {
+		if guard != nil {
+			guard.Close()
+		}
+	}()
+	c, e := readConfig(path)
+	if e != nil {
+		return e
+	}
 	listener, e := net.Listen("tcp", c.Listen)
 	if e != nil {
 		return e
@@ -325,6 +342,8 @@ func serve(path string, c Config) error {
 		m[b.ID] = h
 		cleanupJournalTemps(dir, b.ID)
 	}
+	guard.Close()
+	guard = nil
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 	var wg sync.WaitGroup

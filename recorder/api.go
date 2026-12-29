@@ -107,7 +107,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p[3] == "capabilities" {
-			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true, "overview": true})
+			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true, "overview": true, "build": buildMetadata()})
 			return
 		}
 		q := r.URL.Query()

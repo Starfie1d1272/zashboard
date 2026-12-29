@@ -52,6 +52,50 @@ Open its five-minute, single-use authorization link. It carries a short-lived co
 
 Default `baseUrl` is `http://127.0.0.1:9877`, which is **relative to the browser machine**. For another machine explicitly configure the collector's HTTPS reverse-proxy endpoint with `init --public-base https://private.example/recorder` (or edit the private config), keeping Recorder bound to loopback and limiting proxy access to authorized users. The proxy must preserve the HTTP Origin and use validated TLS. A Controller secret is never an installation credential. Web pages cannot install software on an unmanaged host; use its official installer, the trusted Native flow, or an already authorized remote recorder. Native can start the same executable and issue the same one-time link. No SSH/API remote-execution interface is provided.
 
+### Native terminal contract (Agent-first)
+
+The Recorder's own CLI is the full operational interface. An Agent can install, configure, start/stop through the existing service manager, inspect bindings, diagnose, query, migrate, update and verify without opening a browser or using MCP. The Dashboard is for the human-facing UI; Mihomo routing changes remain Mihomo/Native operations, never Recorder RPCs.
+
+Use one active configuration per independent private data directory. Journals and managed grants live beside that configuration; do not place multiple active config files in the same directory or reuse a stable backend ID for a different Controller.
+
+```sh
+# No credentials in this output. One command checks all local bindings;
+# specify --id to inspect one. Remote read-only mode requires --id and token-env.
+zashboard-recorder version --json
+zashboard-recorder config list --config PATH
+zashboard-recorder status --config PATH
+zashboard-recorder doctor --config PATH --id home
+zashboard-recorder capabilities --config PATH --id home
+zashboard-recorder overview --config PATH --id home
+zashboard-recorder diagnose --config PATH --id home --provider airport --target https://example.invalid/ --fresh-seconds 300
+zashboard-recorder query --config PATH --id home --kind health --all > health.jsonl
+# Stop only Recorder before offline checks or changing its settings.
+zashboard-recorder verify --config PATH --id home
+zashboard-recorder migration-check --config PATH --id home
+zashboard-recorder config set --config PATH --interval 30 --budget 33554432
+zashboard-recorder config set --config PATH --id home --connections=false
+zashboard-recorder config revoke --config PATH --id home --origin https://panel.example
+# Removing a binding does not delete its journal.
+zashboard-recorder config remove --config PATH --id home
+```
+
+Restart only Recorder after changed configuration, then verify with `status`. `config check` validates configuration without printing tokens; `config set --secret-env NAME` reads a replacement Controller secret from the named environment variable. An explicitly set empty value clears the Controller secret. Existing binding URLs are immutable in place; use the correct independent ID/authority. Changes use the same serialized configuration lock as pairing; lowering a budget also requires offline backend journal locks. Removing a binding or revoking an origin/alias invalidates its pending grant. The ordinary and managed pairing commands remain as documented above. `verify` checks all retained frames, their CRCs, authority and legacy divergence, never repairs or writes history. `migration-check` measures the candidate compressed size using the actual frame encoder and checks required free space without creating a candidate archive or publishing history.
+
+Exit 0 means the requested operation/query succeeded. Exit 1 indicates invalid arguments, transport or other operation failure; `status`/`doctor` exit 3 when any requested backend is unavailable or its current collection is degraded. Their JSON still provides capabilities, freshness and stream-specific coverage. The separate `operational` field distinguishes an available Recorder with failed Controller observations from a Recorder that cannot read or persist history. Stored historical retention watermarks remain visible separately. `diagnose`/ `overview` success means the query completed, not that all tests passed; inspect the classification and coverage. `query --all` streams one complete JSON object per line, fixes the upper observation time before pagination and rejects malformed/foreign records, inconsistent order/window/cursors, storage errors or a changed retention watermark. An unsuccessful export may leave a prefix on stdout; only consume as a completed export if exit 0. Historical data may already have been rolled up; this is retained evidence, not a snapshot of every network event. Use an explicit fixed time window when repeating analyses. A fixed upper bound is not an atomic journal snapshot: new backfilled observations and revisions can occur while paging; for a repeatable retained snapshot, stop only Recorder and use verified offline export.
+
+For unattended installation, extract the matching release archive and pass the raw sibling binary's verified SHA256 from the release's SHA256SUMS (not the ZIP checksum). These options do not prompt for credentials; the value is obtained from an already authorized environment. Use the asset appropriate for the host and ownership model.
+
+```sh
+sh ./Install.command --non-interactive --sha256 VERIFIED_RAW_BINARY_SHA256 --controller CONTROLLER_URL --id home --secret-env ZR_CONTROLLER_SECRET --connections
+sh ./Install.command --update --sha256 VERIFIED_RAW_BINARY_SHA256
+```
+```powershell
+.\install.ps1 -NonInteractive -SHA256 VERIFIED_RAW_BINARY_SHA256 -Controller CONTROLLER_URL -Id home -SecretEnv ZR_CONTROLLER_SECRET -Connections
+.\install.ps1 -Update -SHA256 VERIFIED_RAW_BINARY_SHA256
+```
+
+The standalone installer updates only its existing per-user service and preserves configuration, history and supervisor settings. On Windows it retains an existing task unchanged; a new task uses logon and repeat recovery triggers. It returns successful machine-readable status only after checking fresh collection. A Controller outage returns degraded status without rolling back a working Recorder. An actual update startup/storage failure restores the previous binary and service state, using a temporary transaction copy that is removed on completion. If the journal format changed during migration, the incompatible previous binary is restored but its service remains disabled; reconcile preserved archives offline instead of allowing a legacy writer to fork authority. A failed initial installation may leave an installed but not yet healthy Recorder: inspect its status and service, rather than reinstalling or restarting Mihomo. For Native/system-owned services, OpenWrt and NAS, use the existing systemd/procd/launchd/WinSW or container lifecycle and the same verified binary, CLI checks and migration preflight. Do not install a second supervisor. No platform protection bypass is required. With an already-authorized local managed Dashboard, issue a managed grant using `pair --managed-link` and verify acknowledgment with `pair-status`; Agent-only history does not open any browser.
+
 ### Query from an Agent
 
 ```sh

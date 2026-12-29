@@ -26,6 +26,12 @@ jobs:
           python3 scripts/release_notes.py check "recorder-v$version"
       - working-directory: recorder
         run: go vet ./... && go test -race ./...
+      - name: Verify native CLI and installer contract
+        working-directory: recorder
+        run: |
+          go build -trimpath -o "$RUNNER_TEMP/zashboard-recorder" .
+          python3 test_agent_cli.py "$RUNNER_TEMP/zashboard-recorder"
+          sh install/install_test.sh
   publish:
     needs: verify
     if: startsWith(github.ref, 'refs/tags/recorder-v')
