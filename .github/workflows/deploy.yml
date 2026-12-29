@@ -53,6 +53,7 @@ jobs:
           ZASHBOARD_CLI_FIXTURE="$RUNNER_TEMP/zashboard-full" timeout 60s node test/native-ui-bootstrap.mjs
           python3 cli/test_cli.py "$RUNNER_TEMP/zashboard-full"
           python3 recorder/test_agent_cli.py "$RUNNER_TEMP/zashboard-full" --history
+          python3 cli/test_history_service.py "$RUNNER_TEMP/zashboard-full"
           du -h cli/ui-assets.zip "$RUNNER_TEMP/zashboard-full"
       - name: Package and verify all dashboard variants
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
