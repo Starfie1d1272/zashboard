@@ -189,10 +189,36 @@ func (a *application) observe(ctx context.Context, op string) result {
 	rootState := "unknown"
 	if e = c.request(ctx, http.MethodGet, nil, nil, nil, &identity); e == nil && identity.Hello != "" {
 		rootState = "verified"
+	} else if e != nil && (e.HTTPStatus == http.StatusNotFound || e.HTTPStatus == http.StatusMethodNotAllowed) {
+		rootState = "unsupported"
 	}
 	ev = append(ev, readEvidence{"GET", "/", rootState})
-	data := map[string]any{"version": version.Version, "family": version.family(), "reads": ev, "writes": "unknown"}
-	r := verified(op, p.ID, data, fmt.Sprintf("%s: version read verified; Controller root %s; writes unknown", p.ID, rootState))
+	// Discovery is intentionally bounded. A version or root response says nothing
+	// about another route, a named resource, or the safety of a mutation/probe.
+	// Domain entries enumerate the Controller-facing operations, not local CLI,
+	// UI serving/export or the independent Recorder service.
+	domains := map[string]map[string]string{
+		"status":      {"read": "verified"},
+		"groups":      {"read": "unknown", "write": "unknown"},
+		"nodes":       {"read": "unknown"},
+		"test":        {"probe": "unknown"},
+		"providers":   {"read": "unknown", "write": "unknown", "probe": "unknown"},
+		"rules":       {"read": "unknown", "write": "unknown"},
+		"connections": {"read": "unknown", "write": "unknown"},
+		"traffic":     {"read": "unknown"},
+		"memory":      {"read": "unknown"},
+		"logs":        {"read": "unknown"},
+		"config":      {"read": "unknown", "write": "unknown"},
+		"dns":         {"probe": "unknown"},
+		"cache":       {"write": "unknown"},
+		"geo":         {"write": "unknown"},
+		"core":        {"write": "unknown"},
+		"ui":          {"write": "unknown"},
+		"smart":       {"read": "unknown", "write": "unknown"},
+	}
+	data := map[string]any{"version": version.Version, "family": version.family(), "reads": ev, "writes": "unknown",
+		"scope": "controller", "discovery": "version-and-root-only", "domains": domains}
+	r := verified(op, p.ID, data, fmt.Sprintf("%s: version read verified; Controller root %s; all other Controller domains unprobed (unknown)", p.ID, rootState))
 	r.Evidence = ev
 	return r
 }

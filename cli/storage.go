@@ -12,6 +12,20 @@ const stateLimit = 512 << 10
 
 type store struct{ dir string }
 
+// A deliberately prepared, path-free permission diagnostic. Never expose raw
+// OS errors, filesystem paths, account IDs, or ACL contents in command output.
+type statePathError string
+
+func (e statePathError) Error() string { return string(e) }
+
+func statePathMessage(err error, fallback string) string {
+	var problem statePathError
+	if errors.As(err, &problem) {
+		return problem.Error()
+	}
+	return fallback
+}
+
 func localStore() (store, *commandError) {
 	if dir := os.Getenv("ZASHBOARD_CONFIG_DIR"); dir != "" {
 		if !filepath.IsAbs(dir) {
@@ -57,7 +71,7 @@ func (s store) read(name string, dst any) error {
 
 func (s store) mutate(name string, dst any, change func() *commandError) *commandError {
 	if err := stateDirectory(s.dir, true); err != nil {
-		return failure("state_unavailable", "Cannot write the private CLI config directory; verify its location, ownership and permissions")
+		return failure("state_unavailable", statePathMessage(err, "Cannot write the private CLI config directory; verify its location, ownership and permissions"))
 	}
 	lockPath := filepath.Join(s.dir, name+".lock")
 	if info, err := os.Lstat(lockPath); err == nil && (!info.Mode().IsRegular() || !privateStateFile(lockPath, info)) {
@@ -71,7 +85,7 @@ func (s store) mutate(name string, dst any, change func() *commandError) *comman
 	}
 	defer lock.Close()
 	if err := s.read(name, dst); err != nil {
-		return stateReadError()
+		return stateReadError(err)
 	}
 	if err := change(); err != nil {
 		return err
@@ -97,6 +111,10 @@ func (s store) mutate(name string, dst any, change func() *commandError) *comman
 	return nil
 }
 
-func stateReadError() *commandError {
-	return failure("invalid_local_state", "CLI state is unreadable or invalid; verify the file and private permissions")
+func stateReadError(errs ...error) *commandError {
+	const fallback = "CLI state is unreadable or invalid; verify the file and private permissions"
+	if len(errs) != 0 {
+		return failure("invalid_local_state", statePathMessage(errs[0], fallback))
+	}
+	return failure("invalid_local_state", fallback)
 }

@@ -86,8 +86,8 @@ func (a *application) target() (profile, *controllerClient, *commandError) {
 		return profile{}, nil, err
 	}
 	data := newProfiles()
-	if s.read(profileFile, &data) != nil {
-		return profile{}, nil, stateReadError()
+	if err := s.read(profileFile, &data); err != nil {
+		return profile{}, nil, stateReadError(err)
 	}
 	if err := data.validate(); err != nil {
 		return profile{}, nil, err
@@ -127,8 +127,8 @@ func (a *application) profileCommand(args []string) result {
 	data := newProfiles()
 
 	if sub == "list" || sub == "show" {
-		if s.read(profileFile, &data) != nil {
-			return failed(op, "", stateReadError())
+		if err := s.read(profileFile, &data); err != nil {
+			return failed(op, "", stateReadError(err))
 		}
 		if err := data.validate(); err != nil {
 			return failed(op, "", err)

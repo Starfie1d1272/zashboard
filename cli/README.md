@@ -16,11 +16,32 @@ cli/build.sh /tmp/zashboard development
 
 Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The client does not follow redirects or send requests through environment proxies.
 
-Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the OS account's LocalAppData. Other users must not be able to modify it. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
+Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the actual OS account's LocalAppData. The directory must be private, and ancestors must not grant untrusted principals the ability to modify or replace the path. A private leaf beneath a shared Temp directory is insufficient. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
+
+For an isolated Windows PowerShell task, choose a fresh direct child of the account's LocalAppData and let the CLI create it. Do not change the ACL of existing shared directories to make the check pass:
+
+~~~powershell
+$env:ZASHBOARD_CONFIG_DIR = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("zashboard-task-" + [guid]::NewGuid())
+zashboard --json profile list
+~~~
 
 ## Output contract
 
-`--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities are discovered conservatively from GET requests; write support is not inferred merely from successful reads.
+`--json` returns one JSON object (watches emit JSONL samples followed by a summary) with `schemaVersion`, `operation`, `state`, `observedAt` and, where relevant, `profile`, `data`, `evidence` and `error`. JSON and JSONL are UTF-8. Prefer machine-readable state and error code to rendered messages. Exit codes: `0` verified or accepted (read the state to distinguish them), `1` rejected/failed, `2` usage, `3` unsupported on this build, `4` unknown (e.g. timeout/unreadable response). Read-back verifies the API response, not proxy traffic or route health. Capabilities use Controller scope and version-and-root-only discovery; read/write/probe domain states not actually probed remain unknown.
+
+On Windows, a shell using a legacy console code page may misdecode Unicode names before JSON parsing. In PowerShell 7+, capture UTF-8 explicitly (without changing global locale or terminal settings):
+
+~~~powershell
+$start = [Diagnostics.ProcessStartInfo]::new("zashboard.exe")
+$start.UseShellExecute = $false
+$start.RedirectStandardOutput = $true
+$start.StandardOutputEncoding = [Text.Encoding]::UTF8
+'--json', '--profile', 'local', 'groups', 'list' | ForEach-Object { $start.ArgumentList.Add($_) }
+$p = [Diagnostics.Process]::Start($start)
+$json = $p.StandardOutput.ReadToEnd() | ConvertFrom-Json
+$p.WaitForExit()
+# Inspect both $p.ExitCode and $json.state.
+~~~
 
 ## Controller commands
 

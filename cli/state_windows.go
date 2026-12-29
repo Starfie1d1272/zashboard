@@ -103,7 +103,7 @@ func stateDirectory(path string, create bool) error {
 	}
 	rel, err := filepath.Rel(home, path)
 	if err != nil || rel == "." || !filepath.IsLocal(rel) {
-		return errors.New("Windows state directory must be under the account's LocalAppData")
+		return statePathError("Windows CLI state must be under the actual account’s LocalAppData; use a new direct child directory")
 	}
 	user, err := currentSID()
 	if err != nil {
@@ -112,7 +112,7 @@ func stateDirectory(path string, create bool) error {
 	// Check each path from the actual OS account folder, not an environment-
 	// supplied APPDATA root. A private leaf alone does not protect against replacement.
 	if !safeWindowsState(home, user, false) {
-		return errors.New("Windows LocalAppData owner or outer permissions are unsafe")
+		return statePathError("Windows LocalAppData ownership or permissions are unsafe; use the normal account and have its existing permissions reviewed")
 	}
 	dir := home
 	parts := strings.Split(rel, string(filepath.Separator))
@@ -129,7 +129,10 @@ func stateDirectory(path string, create bool) error {
 			return err
 		}
 		if !info.IsDir() || !safeWindowsState(dir, user, i == len(parts)-1) {
-			return errors.New("Windows CLI state path is not private")
+			if i == len(parts)-1 {
+				return statePathError("Windows CLI state directory is not private; select a new direct LocalAppData child and let the CLI create it")
+			}
+			return statePathError("An ancestor of the Windows CLI state directory is unsafe; choose a new direct LocalAppData child instead of a shared Temp directory")
 		}
 	}
 	return nil
