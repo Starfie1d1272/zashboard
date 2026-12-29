@@ -57,6 +57,16 @@ The Full build includes the same no-fonts Lite dashboard resources, compressed o
 
 The Full CLI does not change Controller settings merely by opening a dashboard. Lite release ZIP names and their external-ui update URLs stay unchanged.
 
+## Shared dashboard settings
+
+Both CLI editions support `ui settings get`, `put` (JSON on stdin), `import FILE`, `export NEW_FILE` and `delete` against the selected Controller's single `/storage/zashboard` value. Resolve the target explicitly or through the active profile, as with other Controller commands.
+
+- `get --json` returns a GUI-compatible map under `data.settings`, plus `present` and the number of omitted fields. `export` writes just that map into a new file without overwriting.
+- `put` and `import` merge recognized portable settings with the current value, and confirm the complete effective map by GET. An unsafe or unknown field in either the input or stored map blocks the merge without a write; this protects other settings from being lost or retransmitted by the Controller's whole-value replacement.
+- `delete` removes the entire shared settings value, including any excluded entries, and checks that the Controller returns null. It does not delete other storage keys, profiles, credentials, browser localStorage or runtime configuration.
+- The input format is the GUI's config-only JSON map (scalar values, including its string-encoded structured preferences), bounded to 1 MiB. The CLI restricts this further to known, value-constrained preferences; arbitrary URLs/CSS, private names/labels, setup and runtime state are excluded. For a URL-based settings file, download and review it separately, then explicitly import the file or pipe it to `put`. There is no automatic URL fetch or background sync.
+- The Controller has no conditional write/ETag on this route. Avoid concurrent dashboard uploads; readback reports uncertainty on mismatched states, not transactional isolation.
+
 ## Runtime history and Recorder service
 
 `zashboard history --help` exposes the same Recorder commands and journal. The legacy `zashboard-recorder` executable remains compatible. The unified command uses `--id` and `--config` for Recorder scope; the Controller profile store is independent. With `--json` it wraps the Recorder's native protocol result in the product envelope; `history query --all` emits JSONL samples and, for machine mode, a final summary. History protocol versions remain independent of the product version.
