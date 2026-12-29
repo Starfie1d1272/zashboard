@@ -18,8 +18,9 @@ const MIME = {
   '.woff2': 'font/woff2',
 }
 
-export const serveDirectory = (root, port = 0) => {
+export const serveDirectory = (directory, port = 0) => {
   const server = createServer((req, res) => {
+    const root = typeof directory === 'function' ? directory() : directory
     const requested = decodeURIComponent(new URL(req.url, 'http://localhost').pathname)
     // 挡住 ../ 逃逸:normalize 之后必须还在 root 里
     const candidate = normalize(join(root, requested))

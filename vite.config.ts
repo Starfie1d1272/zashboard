@@ -34,9 +34,11 @@ export default defineConfig({
     vue(),
     vueJsx(),
     VitePWA({
-      registerType: 'autoUpdate',
+      registerType: 'prompt',
+      injectRegister: false,
       includeAssets: ['favicon.svg', 'favicon-dark.svg'],
       workbox: {
+        clientsClaim: true,
         // The globe is lazy-loaded, but its local textures and bundled attribution must
         // remain available after the first PWA install/update for offline cache reuse.
         globPatterns: ['**/*.{js,css,html,ico,png,svg,woff2,webp,jpg,md}'],

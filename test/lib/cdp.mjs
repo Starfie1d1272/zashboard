@@ -48,6 +48,7 @@ export const connectBrowser = async (debuggingPort) => {
     height = 900,
     mobile = false,
     cpuThrottling = 1,
+    bypassServiceWorker = true,
   } = {}) => {
     const { targetId } = await send('Target.createTarget', { url: 'about:blank' })
     const { sessionId } = await send('Target.attachToTarget', { targetId, flatten: true })
@@ -57,7 +58,7 @@ export const connectBrowser = async (debuggingPort) => {
     await call('Runtime.enable')
     await call('Network.enable')
     // PWA 的 service worker 会拿旧构建的资源应付请求,拿到的就不是刚 build 出来的那份了
-    await call('Network.setBypassServiceWorker', { bypass: true })
+    await call('Network.setBypassServiceWorker', { bypass: bypassServiceWorker })
     await call('Emulation.setDeviceMetricsOverride', {
       width,
       height,

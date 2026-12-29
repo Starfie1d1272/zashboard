@@ -406,6 +406,11 @@ try {
   await page.goto(url)
   assert.equal((await expectEvent('bootstrap_ack')).profile, 'fixture')
   await routingReady('fixture')
+  assert.equal(
+    await page.evaluate('navigator.serviceWorker.getRegistration().then(r => !!r)'),
+    false,
+    'native bootstrap must not register a PWA worker',
+  )
   await confirmAuth()
   const stored = await readStored()
   assertNoStoredCredential(stored)
