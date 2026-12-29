@@ -1,4 +1,5 @@
 import { getUrlFromBackend } from '@/helper/utils'
+import { showNotification } from '@/helper/notification'
 import { activeBackend, activeBackendHistoryBinding } from '@/store/setup'
 import { v4 as uuid } from 'uuid'
 import { computed, ref, shallowRef } from 'vue'
@@ -56,7 +57,7 @@ type RecorderBinding = {
   receiptToken: string
 }
 type SavedRecorder = RecorderBinding & { authority: string }
-type PairGrant = { v: 1; baseUrl: string; backendId: string; code: string }
+type PairGrant = { v: 1; baseUrl: string; backendId: string; code: string; managedController?: string; requestId?: string }
 
 // Authorization stays on this origin, separate from settings sync/export.
 const savedRecorders = shallowRef<Record<string, SavedRecorder>>({})
@@ -99,6 +100,14 @@ const canonicalUrl = (value: unknown, recorder = false) => {
     return url.href.replace(/\/+$/, '')
   } catch {
     return undefined
+  }
+}
+
+const isLoopback = (url: string) => {
+  try {
+    return ['127.0.0.1', '[::1]', 'localhost'].includes(new URL(url).hostname)
+  } catch {
+    return false
   }
 }
 
@@ -388,6 +397,11 @@ export const connectRecorder = async (input: string | PairGrant) => {
   const key = bindingKey()
   const controller = activeControllerUrl.value
   if (!key || !controller) throw new RecorderError('backend-mismatch')
+  const managed = typeof input !== 'string' && input.managedController
+  if (typeof input !== 'string' && managed && (
+    managed !== controller || !isLoopback(location.origin) ||
+    !isLoopback(managed) || !isLoopback(input.baseUrl)
+  )) throw new RecorderError('backend-mismatch')
 
   await restoringBindings
   if (recorderBindingsError.value) await restoreBindings()
@@ -403,6 +417,7 @@ export const connectRecorder = async (input: string | PairGrant) => {
     throw new RecorderError('backend-mismatch')
 
   let binding: RecorderBinding
+  let managedAck: string | undefined
   if (typeof input === 'string') {
     try {
       binding = decodeBinding(JSON.parse(input))
@@ -412,8 +427,15 @@ export const connectRecorder = async (input: string | PairGrant) => {
   } else {
     const response = await request(input.baseUrl, input.backendId, '/pair', undefined, {
       code: input.code,
+      ...(input.managedController ? { managedController: input.managedController, requestId: input.requestId } : {}),
     })
-    binding = decodeBinding(await response.json())
+    const result = record(await response.json())
+    binding = decodeBinding(result)
+    if (managed) {
+      if (!validToken(result?.managedAck) || result.managedAck.length !== 43)
+        throw new RecorderError('invalid')
+      managedAck = result.managedAck
+    }
     if (binding.baseUrl !== input.baseUrl || binding.backendId !== input.backendId)
       throw new RecorderError('invalid')
   }
@@ -424,6 +446,8 @@ export const connectRecorder = async (input: string | PairGrant) => {
   }
   await updateBindings((bindings) => {
     const old = bindings[key]
+    if (managed && old && (old.baseUrl !== binding.baseUrl || old.backendId !== binding.backendId))
+      throw new RecorderError('backend-mismatch')
     const authority =
       old?.baseUrl === binding.baseUrl && old.backendId === binding.backendId ? old.authority : uuid()
     return {
@@ -433,7 +457,80 @@ export const connectRecorder = async (input: string | PairGrant) => {
   }, () => {
     if (typeof input !== 'string') pendingRecorderGrant.value = undefined
   })
-  return capabilities
+  return { ...capabilities, managedAck }
+}
+
+const confirmManagedRecorder = async (grant: PairGrant, body: object, token?: string) => {
+  const payload = { ...body, requestId: grant.requestId, managedController: grant.managedController }
+  for (let attempt = 0; ; attempt++) {
+    try {
+      const response = await request(grant.baseUrl, grant.backendId, '/pair', token, payload)
+      const result = record(await response.json())
+      if (result?.requestId !== grant.requestId || result?.state !== 'bound')
+        throw new RecorderError('invalid')
+      return
+    } catch (cause) {
+      if (attempt >= 1 || !(cause instanceof RecorderError) || cause.kind !== 'unreachable') throw cause
+    }
+  }
+}
+
+const autoConnectRecorder = async (grant: PairGrant) => {
+  try {
+    await restoringBindings
+    await restoreBindings()
+    if (recorderBindingsError.value) throw new RecorderError('storage')
+    const key = bindingKey()
+    const ensureScope = () => {
+      if (key !== bindingKey() || grant.managedController !== activeControllerUrl.value)
+        throw new RecorderError('backend-mismatch')
+    }
+    // A managed grant never activates or reconfigures a different backend.
+    if (
+      !grant.managedController || grant.managedController !== activeControllerUrl.value ||
+      !isLoopback(location.origin) || !isLoopback(grant.baseUrl) ||
+      !isLoopback(grant.managedController)
+    ) throw new RecorderError('backend-mismatch')
+    const current = activeRecorder.value
+    if (current) {
+      if (current.baseUrl !== grant.baseUrl || current.backendId !== grant.backendId)
+        throw new RecorderError('backend-mismatch')
+      let healthy = false
+      try {
+        await verifyActiveRecorder(current)
+        await readRecorderHistory(current, {})
+        healthy = true
+      } catch (cause) {
+        // Only an expired/rejected credential warrants a new grant. A transient
+        // connection failure must not replace an already configured binding.
+        if (!(cause instanceof RecorderError) || cause.kind !== 'unauthorized') throw cause
+      }
+      if (healthy) {
+        ensureScope()
+        await confirmManagedRecorder(grant, { code: grant.code, alreadyBound: true }, current.readToken)
+        return
+      }
+    }
+    const { managedAck } = await connectRecorder(grant)
+    const committed = activeRecorder.value
+    if (!managedAck || !committed || committed.baseUrl !== grant.baseUrl || committed.backendId !== grant.backendId)
+      throw new RecorderError('invalid')
+    await readRecorderHistory(committed, {})
+    ensureScope()
+    await confirmManagedRecorder(grant, { ack: managedAck })
+    showNotification({ content: 'runtimeRecorderConnected', type: 'alert-success' })
+  } catch (cause) {
+    const kind = cause instanceof RecorderError ? cause.kind : 'invalid'
+    const content = {
+      'backend-mismatch': 'runtimeBackendMismatch',
+      storage: 'runtimeRecorderStorageError',
+      unauthorized: 'runtimeAuthorizationFailed',
+      invalid: 'runtimeInvalidPairing',
+      unreachable: 'runtimeRecorderUnreachable',
+      'receipt-rejected': 'runtimeRecorderUnreachable',
+    }[kind]
+    showNotification({ content, type: 'alert-error' })
+  }
 }
 
 export const takeRecorderPairLink = () => {
@@ -448,7 +545,14 @@ export const takeRecorderPairLink = () => {
     )
     const baseUrl = canonicalUrl(value?.baseUrl, true)
     if (value?.v === 1 && baseUrl && safeId(value.backendId) && validToken(value.code)) {
-      pendingRecorderGrant.value = { v: 1, baseUrl, backendId: value.backendId, code: value.code }
+      const grant: PairGrant = { v: 1, baseUrl, backendId: value.backendId, code: value.code }
+      if ('managedController' in value) {
+        const managedController = canonicalUrl(value.managedController)
+        if (!managedController || !validToken(value.requestId) || value.requestId.length !== 43) return
+        void autoConnectRecorder({ ...grant, managedController, requestId: value.requestId })
+        return
+      }
+      pendingRecorderGrant.value = grant
       runtimeHistoryOpen.value = true
     }
   } catch {

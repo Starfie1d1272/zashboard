@@ -33,4 +33,4 @@ $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive 
 $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries
 Register-ScheduledTask -TaskName $taskName -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force | Out-Null
 Start-ScheduledTask -TaskName $taskName
-Write-Host "Started $taskName. Pair with: zashboard-recorder pair --id <backend> --origin <origin> --link"
+Write-Host "Started $taskName. Authorized local deployment: verify service, then issue/open privately: zashboard-recorder pair --id <backend> --origin <loopback-origin> --dashboard <dashboard-url> --managed-link"
