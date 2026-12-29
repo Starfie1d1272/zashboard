@@ -36,7 +36,7 @@ func groupCleanupPartial(r result, reason string, batch *connectionCloseBatch, e
 	return r
 }
 
-func selectGroupWithOldConnections(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource) result {
+func selectGroupWithOldConnections(ctx context.Context, c *controllerClient, op, id string, args []string, before proxyResource, attempt *groupOperationAttempt) result {
 	if e := validateGroupMutation(args, before); e != nil {
 		return withGroupCleanup(failed(op, id, e), groupConnectionCleanup{State: "not_sent", Reason: "selection_not_sent"})
 	}
@@ -89,7 +89,7 @@ func selectGroupWithOldConnections(ctx context.Context, c *controllerClient, op,
 		snapshot = s
 	}
 
-	r := mutateGroup(ctx, c, op, id, args, before)
+	r := mutateGroup(ctx, c, op, id, args, before, attempt)
 	if ev, ok := r.Evidence.([]readEvidence); ok {
 		evidence = append(evidence, ev...)
 	}

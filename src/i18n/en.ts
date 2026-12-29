@@ -400,6 +400,7 @@ const en = {
   },
   runtimeSource: {
     'dashboard-receipt': 'Browser receipt',
+    'cli-receipt': 'CLI receipt',
     'controller-sample': 'Controller sample',
     recorder: 'Recorder',
   },

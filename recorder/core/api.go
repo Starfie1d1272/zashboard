@@ -91,6 +91,10 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, 400, "invalid_operation")
 			return
 		}
+		if op.Source == cliReceiptSource && origin != "" {
+			fail(w, 403, "invalid_receipt_source")
+			return
+		}
 		status, e := h.receipt(op)
 		if e != nil {
 			fail(w, status, e.Error())
@@ -107,7 +111,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if p[3] == "capabilities" {
-			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true, "overview": true, "build": buildMetadata()})
+			reply(w, 200, Data{"version": 1, "backendId": b.ID, "controllerUrl": b.URL, "controllerAliases": append([]string{}, b.Aliases...), "collector": s.c.Collector, "intervalSeconds": s.c.Interval, "connections": b.Connections, "receipt": true, "receiptSources": receiptSources, "overview": true, "build": buildMetadata()})
 			return
 		}
 		q := r.URL.Query()
@@ -214,6 +218,12 @@ type operation struct {
 
 func (h *history) receipt(o operation) (int, error) {
 	at, e := date(o.At)
+	if o.Source == "" {
+		o.Source = dashboardReceiptSource
+	}
+	if !slices.Contains(receiptSources, o.Source) {
+		return 400, errors.New("invalid_receipt_source")
+	}
 	if o.Action == "" {
 		o.Action = "select"
 	}
@@ -245,7 +255,7 @@ func (h *history) receipt(o operation) (int, error) {
 		return 503, errors.New("journal_unavailable")
 	}
 	if ok {
-		if old.Data["action"] != o.Action || old.At != at || old.Data["group"] != d["group"] || old.Data["requested"] != d["requested"] {
+		if old.Source != o.Source || old.Data["action"] != o.Action || old.At != at || old.Data["group"] != d["group"] || old.Data["requested"] != d["requested"] {
 			return 409, errors.New("operation_conflict")
 		}
 		for _, key := range []string{"before", "observed", "observedAt"} {
@@ -270,7 +280,7 @@ func (h *history) receipt(o operation) (int, error) {
 	}
 	d["operationId"] = o.ID
 	v := h.event("operation", at, ts, "", d)
-	v.Source = "dashboard-receipt"
+	v.Source = o.Source
 	v.ID = id
 	if int64(len(encoded(v))) > h.budget/3 {
 		return 413, errors.New("receipt_exceeds_record_budget")

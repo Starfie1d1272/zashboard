@@ -391,6 +391,7 @@ const zhTW: LANG_MESSAGE = {
   },
   runtimeSource: {
     'dashboard-receipt': '瀏覽器回執',
+    'cli-receipt': 'CLI 回執',
     'controller-sample': '控制器樣本',
     recorder: '記錄器',
   },

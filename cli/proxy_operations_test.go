@@ -7,6 +7,7 @@ import (
 	"math"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -18,7 +19,7 @@ func proxyFixture(t *testing.T, handler http.HandlerFunc) *application {
 	server := httptest.NewServer(handler)
 	t.Cleanup(server.Close)
 	t.Setenv("ZASHBOARD_CONFIG_DIR", isolatedTestState(t))
-	a := &application{timeout: 5 * time.Second}
+	a := &application{timeout: 5 * time.Second, receiptConfigPath: func() (string, error) { return "", os.ErrNotExist }}
 	r := a.profileCommand([]string{"add", "fixture", "--url", server.URL, "--no-auth"})
 	if r.Error != nil {
 		t.Fatalf("create fixture profile: %+v", r.Error)
