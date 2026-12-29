@@ -68,7 +68,9 @@ export const launchChrome = async ({ headless = true, args = [] } = {}) => {
 
   // Let Chrome bind the actual port rather than releasing a reserved port
   // before spawn. This file belongs to this isolated browser profile.
-  const deadline = Date.now() + 10000
+  // Hosted Chrome has taken more than 10s before advertising DevTools.
+  // Bound startup independently of the existing browser assertions.
+  const deadline = Date.now() + 20000
   let lastError
   try {
     while (Date.now() < deadline) {
@@ -77,11 +79,22 @@ export const launchChrome = async ({ headless = true, args = [] } = {}) => {
         throw new Error(`Chrome exited (code=${child.exitCode}, signal=${child.signalCode})`)
       }
       try {
-        const [portText, browserPath] = (
-          await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')
-        )
-          .trim()
-          .split('\n')
+        let portText, browserPath
+        try {
+          ;[portText, browserPath] = (
+            await readFile(join(userDataDir, 'DevToolsActivePort'), 'utf8')
+          )
+            .trim()
+            .split('\n')
+        } catch (error) {
+          // Chrome can advertise its endpoint before the profile file is
+          // visible (observed on hosted Linux). Only trust this child's stderr.
+          const announced = stderr.match(
+            /DevTools listening on ws:\/\/127\.0\.0\.1:(\d+)(\/devtools\/browser\/[a-f0-9-]+)/,
+          )
+          if (!announced) throw error
+          ;[, portText, browserPath] = announced
+        }
         const port = Number(portText)
         if (
           !Number.isInteger(port) ||
@@ -96,7 +109,13 @@ export const launchChrome = async ({ headless = true, args = [] } = {}) => {
         })
         if (!response.ok) throw new Error(`DevTools returned HTTP ${response.status}`)
         const { webSocketDebuggerUrl } = await response.json()
-        if (new URL(webSocketDebuggerUrl).pathname !== browserPath) {
+        const endpoint = new URL(webSocketDebuggerUrl)
+        if (
+          endpoint.protocol !== 'ws:' ||
+          endpoint.hostname !== '127.0.0.1' ||
+          Number(endpoint.port) !== port ||
+          endpoint.pathname !== browserPath
+        ) {
           throw new Error('DevTools endpoint does not belong to the launched browser')
         }
         return { port, close }
