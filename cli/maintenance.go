@@ -18,7 +18,7 @@ Flush the named Controller cache. Without an independent readback, a successful 
 const geoHelp = `zashboard geo update
 
 Update the Controller's configured Geo databases. This does not change configuration or the CLI.`
-const coreHelp = `zashboard --profile ID core restart --ownership standalone --scope controller
+const coreHelp = coreUpdateCheckHelp + "\n" + `zashboard --profile ID core restart --ownership standalone --scope controller
 zashboard --profile ID --timeout 2m core upgrade --ownership standalone --scope controller --channel release|alpha [--force]
 
 Use only for a standalone executable managed through this Controller. Use the original installer or supervisor for package-managed, containerized and embedded deployments.
@@ -195,6 +195,9 @@ func coreVersionChannel(v controllerVersion) string {
 }
 
 func (a *application) coreCommand(ctx context.Context, args []string) result {
+	if len(args) > 0 && args[0] == "check-update" {
+		return a.coreCheckUpdate(ctx, args[1:])
+	}
 	if len(args) < 1 || !oneOf(args[0], "restart", "upgrade") {
 		return invalid("core", coreHelp)
 	}

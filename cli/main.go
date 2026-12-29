@@ -197,6 +197,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   rules / connections                   Inspect and control runtime policy
   traffic / memory / logs               Watch bounded runtime streams
   config / dns / cache                  Read and manage runtime configuration
+  network ip|latency                    Explicit CLI-host network diagnostics
   geo / core / ui / smart               Controller maintenance and Smart controls
   history / history service             Runtime Recorder history and service
   feedback add|list|export|clear         Manage explicitly written local feedback
@@ -213,7 +214,7 @@ var help = map[string]string{
 	"groups":  groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
 	"rules": rulesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
 	"memory": memoryHelp, "logs": logsHelp, "config": configHelp, "dns": dnsHelp,
-	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": uiHelp,
+	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": uiHelp, "network": networkHelp,
 	"smart": smartWeightsHelp + "\n" + smartMaintenanceHelp,
 	"profile": `zashboard profile list
 zashboard profile show [ID]
@@ -235,7 +236,7 @@ zashboard feedback export [--json]
 zashboard feedback clear --yes
 
 Domains: profile, status, capabilities, groups, nodes, test, providers, connections,
-         rules, config, logs, traffic, memory, dns, cache, geo, core, smart, history, ui, feedback, other.
+         rules, config, logs, traffic, memory, dns, cache, geo, core, smart, history, ui, network, feedback, other.
 States: verified, failed, unsupported, unknown, accepted, partial.
 Feedback stays local, never auto-uploads, and expires after 30 days. Review exports before sharing.`,
 	"version": "zashboard [--json] version",
@@ -297,6 +298,8 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 		return a.cacheCommand(ctx, args[1:])
 	case "geo":
 		return a.geoCommand(ctx, args[1:])
+	case "network":
+		return a.networkCommand(ctx, args[1:])
 	case "core":
 		return a.coreCommand(ctx, args[1:])
 	case "ui":
