@@ -100,7 +100,7 @@ unset ZASHBOARD_SETUP_SECRET
 # this transaction. Do not restart an incompatible old reader after migration.
 signature() {
  for j in "$(dirname "$config")"/history/*.journal; do
-  [ ! -f "$j" ] || { printf '%s:' "$(basename "$j")";od -An -tx1 -N6 "$j"; }
+  [ ! -f "$j" ] || { printf '%s:' "$(basename "$j")";od -An -tx1 -N6 "$j" || return 1; }
  done
 }
 old_signature=$(signature)
@@ -114,25 +114,30 @@ recover() {
  if [ "$done" = true ]; then [ -z "$previous" ] || rm -f "$previous";exit "$rc";fi
  if [ "$existing" = true ]; then
   case "$os" in
-   Darwin) launchctl bootout "$domain" 2>/dev/null || true;;
-   Linux) systemctl --user stop zashboard-recorder.service 2>/dev/null || true;;
+   Darwin) if launchctl print "$domain" >/dev/null 2>&1 && ! launchctl bootout "$domain";then echo "Failed to stop candidate; retained old binary at $previous" >&2;exit 1;fi;;
+   Linux) if ! systemctl --user stop zashboard-recorder.service;then echo "Failed to stop candidate; retained old binary at $previous" >&2;exit 1;fi;;
   esac
-  if [ "$installed" = true ] && [ -n "$previous" ]; then
-   mv -f "$previous" "$bin";previous=
-  fi
-  if [ "$(signature)" != "$old_signature" ]; then
+  compatible=true
+  if ! current_signature=$(signature) || [ "$current_signature" != "$old_signature" ]; then
    case "$os" in
-    Darwin) launchctl disable "$domain" || true;;
-    Linux) systemctl --user disable zashboard-recorder.service || true;;
+    Darwin) if ! launchctl disable "$domain";then echo "Could not disable incompatible previous service; manual intervention required" >&2;exit 1;fi;;
+    Linux) if ! systemctl --user disable zashboard-recorder.service;then echo "Could not disable incompatible previous service; manual intervention required" >&2;exit 1;fi;;
    esac
-   echo "Journal format changed; previous binary restored but its service is disabled. Reconcile the retained history offline." >&2
+   compatible=false
+  fi
+  if [ "$installed" = true ] && [ -n "$previous" ]; then
+   if ! mv -f "$previous" "$bin";then echo "Failed to restore previous binary at $previous" >&2;exit 1;fi
+   previous=
+  fi
+  if [ "$compatible" = false ]; then
+   echo "Journal format changed or could not be verified; previous binary restored but its service is disabled. Reconcile retained history offline." >&2
   else
    case "$os" in
-    Darwin) [ "$was_active" = false ] || launchctl bootstrap "gui/$(id -u)" "$file" || true;;
+    Darwin) if [ "$was_active" = true ] && ! launchctl bootstrap "gui/$(id -u)" "$file";then echo "Previous binary restored but LaunchAgent restart failed" >&2;exit 1;fi;;
     Linux)
-     if [ "$was_enabled" = true ]; then systemctl --user enable zashboard-recorder.service >/dev/null 2>&1 || true
-     else systemctl --user disable zashboard-recorder.service >/dev/null 2>&1 || true;fi
-     [ "$was_active" = false ] || systemctl --user start zashboard-recorder.service || true;;
+     if [ "$was_enabled" = true ]; then systemctl --user enable zashboard-recorder.service || { echo "Could not restore enabled state" >&2;exit 1; }
+     else systemctl --user disable zashboard-recorder.service || { echo "Could not restore disabled state" >&2;exit 1; };fi
+     if [ "$was_active" = true ] && ! systemctl --user start zashboard-recorder.service;then echo "Previous binary restored but service restart failed" >&2;exit 1;fi;;
    esac
   fi
  fi

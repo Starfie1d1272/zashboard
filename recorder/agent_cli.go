@@ -221,7 +221,7 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 			Version    int                `json:"version"`
 			Events     *[]json.RawMessage `json:"events"`
 			NextCursor *string            `json:"nextCursor"`
-			Coverage   *cliCoverage       `json:"coverage"`
+			Coverage   *json.RawMessage   `json:"coverage"`
 		}
 		if e := c.decode("history", q, &wire); e != nil {
 			return e
@@ -229,7 +229,20 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 		if wire.Events == nil || wire.NextCursor == nil || wire.Coverage == nil {
 			return errors.New("malformed or incomplete history page")
 		}
-		p := cliHistoryPage{wire.Version, *wire.Events, *wire.NextCursor, *wire.Coverage}
+		var cov cliCoverage
+		var required map[string]json.RawMessage
+		if e := json.Unmarshal(*wire.Coverage, &required); e != nil {
+			return errors.New("invalid history coverage")
+		}
+		for _, field := range []string{"lastPollAt", "storageError", "detailDroppedThrough", "summaryDroppedThrough", "streams"} {
+			if raw, ok := required[field]; !ok || bytes.Equal(raw, []byte("null")) {
+				return errors.New("missing history coverage field")
+			}
+		}
+		if e := json.Unmarshal(*wire.Coverage, &cov); e != nil {
+			return errors.New("invalid history coverage")
+		}
+		p := cliHistoryPage{wire.Version, *wire.Events, *wire.NextCursor, cov}
 		if p.Version != 1 {
 			return errors.New("incompatible history response")
 		}

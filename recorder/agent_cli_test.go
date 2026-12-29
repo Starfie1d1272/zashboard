@@ -68,7 +68,7 @@ func TestAgentCLIQueryAllPinsTimeAndChecksCursor(t *testing.T) {
 			next = observed + "~a"
 		}
 		event, _ := json.Marshal(Data{"id": "a", "backendId": "fixture", "observedAt": observed, "at": observed, "kind": "health", "source": "fixture", "data": map[string]uint64{"counter": 9223372036854775809}})
-		_ = json.NewEncoder(w).Encode(cliHistoryPage{Version: 1, Events: []json.RawMessage{event}, NextCursor: next})
+		_ = json.NewEncoder(w).Encode(cliHistoryPage{Version: 1, Events: []json.RawMessage{event}, NextCursor: next, Coverage: cliCoverage{Streams: map[string]stream{}}})
 	}))
 	defer server.Close()
 	c := recorderReadClient{server.URL, "fixture", "fixture-read", ""}
@@ -90,9 +90,10 @@ func TestAgentCLIQueryAllPinsTimeAndChecksCursor(t *testing.T) {
 func TestAgentCLIRejectsMalformedOrForeignPage(t *testing.T) {
 	for name, body := range map[string]string{
 		"missing events":   `{"version":1,"nextCursor":"","coverage":{}}`,
+		"empty coverage":   `{"version":1,"events":[],"nextCursor":"","coverage":{}}`,
 		"missing coverage": `{"version":1,"events":[],"nextCursor":""}`,
-		"foreign backend":  `{"version":1,"events":[{"id":"a","backendId":"other","kind":"health","observedAt":"2026-01-01T00:00:00.000000000Z","at":"2026-01-01T00:00:00.000000000Z","source":"controller","data":{}}],"nextCursor":"","coverage":{}}`,
-		"storage error":    `{"version":1,"events":[],"nextCursor":"","coverage":{"storageError":true}}`,
+		"foreign backend":  `{"version":1,"events":[{"id":"a","backendId":"other","kind":"health","observedAt":"2026-01-01T00:00:00.000000000Z","at":"2026-01-01T00:00:00.000000000Z","source":"controller","data":{}}],"nextCursor":"","coverage":{"lastPollAt":"","storageError":false,"detailDroppedThrough":"","summaryDroppedThrough":"","streams":{}}}`,
+		"storage error":    `{"version":1,"events":[],"nextCursor":"","coverage":{"lastPollAt":"","storageError":true,"detailDroppedThrough":"","summaryDroppedThrough":"","streams":{}}}`,
 	} {
 		t.Run(name, func(t *testing.T) {
 			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write([]byte(body)) }))

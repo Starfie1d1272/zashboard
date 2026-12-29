@@ -131,7 +131,13 @@ try {
     $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
     if ($installed) { [IO.File]::Replace($previous, $binary, [NullString]::Value); $installed = $false }
-    if ((Get-JournalSignature) -ne $oldSignature) {
+    # A signature read error is not permission to re-enable the old writer.
+    $disabled = $false
+    try { $compatible = (Get-JournalSignature) -eq $oldSignature } catch {
+      $compatible = $false
+      Write-Warning 'Unable to read journal format; previous writer will remain disabled.'
+    }
+    if (!$compatible) {
       # Do not re-enable the old task's repeat trigger on a changed format.
       $disabled = $false
       Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
@@ -146,5 +152,5 @@ try {
   Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue
   if (!$installed -or $completed) { Remove-Item -LiteralPath $previous -ErrorAction SilentlyContinue }
   elseif (Test-Path -LiteralPath $previous) { Write-Warning "Rollback incomplete; retained previous executable at $previous" }
-  if ($disabled) { Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null }
+  if ($disabled) { Write-Warning "Task left disabled because rollback could not be completed." }
 }
