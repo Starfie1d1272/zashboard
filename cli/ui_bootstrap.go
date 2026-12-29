@@ -13,30 +13,32 @@ import (
 )
 
 type browserProfile struct {
-	ID     string `json:"id"`
-	URL    string `json:"url"`
-	Secret string `json:"secret"`
+	ID      string `json:"id"`
+	URL     string `json:"url"`
+	Secret  string `json:"secret"`
+	Session string `json:"session"`
 }
 type uiBootstrap struct {
 	mu                     sync.Mutex
 	nonce                  string
 	expiry                 time.Time
+	sessionExpiry          time.Time
 	profile                browserProfile
 	consumed, acknowledged bool
 	ack                    chan struct{}
 }
 
 func newUIBootstrap(p profile, secret string) (*uiBootstrap, error) {
-	var random [32]byte
+	var random [64]byte
 	if _, e := rand.Read(random[:]); e != nil {
 		return nil, e
 	}
-	return &uiBootstrap{nonce: hex.EncodeToString(random[:]), expiry: time.Now().Add(2 * time.Minute), profile: browserProfile{p.ID, p.Endpoint, secret}, ack: make(chan struct{})}, nil
+	return &uiBootstrap{nonce: hex.EncodeToString(random[:32]), expiry: time.Now().Add(2 * time.Minute), sessionExpiry: time.Now().Add(8 * time.Hour), profile: browserProfile{ID: p.ID, URL: p.Endpoint, Secret: secret, Session: hex.EncodeToString(random[32:])}, ack: make(chan struct{})}, nil
 }
 
 func (b *uiBootstrap) handler(origin string, static http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path != "/.zashboard/bootstrap" && r.URL.Path != "/.zashboard/bootstrap/ack" {
+		if r.URL.Path != "/.zashboard/bootstrap" && r.URL.Path != "/.zashboard/bootstrap/ack" && r.URL.Path != "/.zashboard/bootstrap/resume" {
 			static.ServeHTTP(w, r)
 			return
 		}
@@ -53,7 +55,8 @@ func (b *uiBootstrap) handler(origin string, static http.Handler) http.Handler {
 			return
 		}
 		var input struct {
-			Nonce string `json:"nonce"`
+			Nonce   string `json:"nonce"`
+			Session string `json:"session"`
 		}
 		dec := json.NewDecoder(http.MaxBytesReader(w, r.Body, 1024))
 		dec.DisallowUnknownFields()
@@ -63,7 +66,21 @@ func (b *uiBootstrap) handler(origin string, static http.Handler) http.Handler {
 		}
 		b.mu.Lock()
 		defer b.mu.Unlock()
-		if time.Now().After(b.expiry) || subtle.ConstantTimeCompare([]byte(input.Nonce), []byte(b.nonce)) != 1 {
+		if r.URL.Path == "/.zashboard/bootstrap/resume" {
+			if time.Now().After(b.sessionExpiry) {
+				b.profile.Secret = ""
+				http.Error(w, "Bootstrap session expired", 403)
+				return
+			}
+			if input.Nonce != "" || !b.acknowledged || subtle.ConstantTimeCompare([]byte(input.Session), []byte(b.profile.Session)) != 1 {
+				http.Error(w, "Bootstrap session invalid", 403)
+				return
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(b.profile)
+			return
+		}
+		if input.Session != "" || time.Now().After(b.expiry) || subtle.ConstantTimeCompare([]byte(input.Nonce), []byte(b.nonce)) != 1 {
 			http.Error(w, "Bootstrap expired or invalid", 403)
 			return
 		}
@@ -75,7 +92,6 @@ func (b *uiBootstrap) handler(origin string, static http.Handler) http.Handler {
 			b.consumed = true
 			w.Header().Set("Content-Type", "application/json")
 			_ = json.NewEncoder(w).Encode(b.profile)
-			b.profile.Secret = ""
 			return
 		}
 		if !b.consumed || b.acknowledged {

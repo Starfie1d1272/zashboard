@@ -30,7 +30,7 @@ Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe
 
 The Full build includes the same no-fonts Lite dashboard resources, compressed once and embedded in a single executable. With an existing Vite build, generate the archive using `python3 scripts/package_cli_assets.py dist cli/ui-assets.zip` and build with `ZASHBOARD_FULL=1 cli/build.sh /tmp/zashboard development`.
 
-- `zashboard ui serve` opens a temporary HTTP listener on 127.0.0.1. Use the reported URL and stop it with Ctrl+C. Add `--profile ID` to transfer the explicitly selected HTTP(S) Controller configuration to the browser once. The browser acknowledges its saved binding, not Controller connectivity. `--json` emits readiness, an optional bootstrap ACK, and a final summary.
+- `zashboard ui serve` opens a temporary HTTP listener on 127.0.0.1. Use the reported URL and stop it with Ctrl+C. Add `--profile ID` to transfer the explicitly selected HTTP(S) Controller configuration to the browser once. The browser acknowledges in-memory activation, not Controller connectivity. Only a random, short-lived session handle is kept in sessionStorage for reload (maximum eight hours and invalid after server exit); the Controller credential is never stored in browser Web Storage. `--json` emits readiness, an optional bootstrap ACK, and a final summary.
 - `zashboard ui export NEW_DIRECTORY` exports the same files, refusing to overwrite or merge into an existing directory.
 - `zashboard ui update` still updates the selected Controller's configured external UI, not this executable.
 

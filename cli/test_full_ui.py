@@ -54,8 +54,8 @@ if os.name == "posix":
             nonce = launch.fragment.removeprefix("zashboard-bootstrap=")
             assert len(nonce) == 64
             origin = f"{launch.scheme}://{launch.netloc}"
-            def post(path, from_origin=origin, expected=200):
-                req = Request(origin + path, data=json.dumps({"nonce": nonce}).encode(),
+            def post(path, from_origin=origin, expected=200, session=None):
+                req = Request(origin + path, data=json.dumps({"session": session} if session else {"nonce": nonce}).encode(),
                               headers={"Origin": from_origin, "Content-Type": "application/json"})
                 try:
                     with urlopen(req, timeout=3) as response:
@@ -66,9 +66,14 @@ if os.name == "posix":
                     assert env["ZS_BOOTSTRAP_TOKEN"].encode() not in error.read()
             post("/.zashboard/bootstrap", "http://foreign.invalid", 403)
             result = json.loads(post("/.zashboard/bootstrap"))
+            session = result.pop("session")
+            assert len(session) == 64 and session != nonce
             assert result == {"id": "fixture", "url": endpoint, "secret": env["ZS_BOOTSTRAP_TOKEN"]}
+            post("/.zashboard/bootstrap/resume", expected=403, session=session)
             post("/.zashboard/bootstrap", expected=409)
             post("/.zashboard/bootstrap/ack", expected=204)
+            assert json.loads(post("/.zashboard/bootstrap/resume", session=session))["secret"] == env["ZS_BOOTSTRAP_TOKEN"]
+            post("/.zashboard/bootstrap/resume", expected=403, session=nonce)
             assert json.loads(p.stdout.readline())["data"]["kind"] == "bootstrap_ack"
         finally:
             p.send_signal(signal.SIGINT)

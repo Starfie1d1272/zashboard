@@ -21,7 +21,8 @@ import (
 const uiHelp = controllerUIHelp + "\n" + `zashboard [--profile ID] ui serve [--port 0]
 zashboard ui export NEW_DIRECTORY
 
-Serve the embedded same-version dashboard on loopback until stopped, or export it to a new directory. These commands do not update/restart the Controller. With an explicit HTTP(S) profile, the readiness URL includes a short-lived, one-use bootstrap nonce; the Controller credential is never put in a URL.`
+Serve the embedded same-version dashboard on loopback until stopped, or export it to a new directory. These commands do not update/restart the Controller. With an explicit HTTP(S) profile, the URL includes a short-lived, one-use bootstrap nonce; the Controller credential stays in memory and never appears in a URL. Browser reload can resume the same running server session for up to 8h.
+Machine events (--json): ready = local UI listening; bootstrap_ack = browser activated the explicit profile; neither proves the Controller is online (use status). summary = server stopped.`
 
 func embeddedUI() (*zip.Reader, *commandError) {
 	if len(fullUIArchive) == 0 {
@@ -137,7 +138,7 @@ serve:
 					return failed(op, a.profileID, failure("ui_output", "Cannot write bootstrap acknowledgement"))
 				}
 			} else {
-				fmt.Fprintln(a.out, "Browser profile saved and acknowledged.")
+				fmt.Fprintln(a.out, "Browser runtime profile activated and acknowledged.")
 			}
 		case err = <-stopped:
 			if !errors.Is(err, http.ErrServerClosed) {

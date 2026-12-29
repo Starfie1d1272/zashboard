@@ -18,7 +18,11 @@ func TestSingleUseBrowserBootstrap(t *testing.T) {
 	}
 	h := b.handler(origin, http.NotFoundHandler())
 	post := func(path, from, nonce string) *httptest.ResponseRecorder {
-		r := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(`{"nonce":"`+nonce+`"}`))
+		field := "nonce"
+		if strings.HasSuffix(path, "/resume") {
+			field = "session"
+		}
+		r := httptest.NewRequest(http.MethodPost, origin+path, strings.NewReader(`{"`+field+`":"`+nonce+`"}`))
 		r.Header.Set("Origin", from)
 		r.Header.Set("Content-Type", "application/json")
 		w := httptest.NewRecorder()
@@ -45,6 +49,9 @@ func TestSingleUseBrowserBootstrap(t *testing.T) {
 	if w = post("/.zashboard/bootstrap", origin, b.nonce); w.Code != 409 || strings.Contains(w.Body.String(), secret) {
 		t.Fatal("replayed bootstrap")
 	}
+	if w = post("/.zashboard/bootstrap/resume", origin, p.Session); w.Code != 403 {
+		t.Fatal("resumed before acknowledged")
+	}
 	if w = post("/.zashboard/bootstrap/ack", origin, b.nonce); w.Code != 204 {
 		t.Fatal("ack failed")
 	}
@@ -52,6 +59,19 @@ func TestSingleUseBrowserBootstrap(t *testing.T) {
 	case <-b.ack:
 	default:
 		t.Fatal("ack event missing")
+	}
+	if w = post("/.zashboard/bootstrap/resume", origin, p.Session); w.Code != 200 {
+		t.Fatal("session resume failed")
+	}
+	if w = post("/.zashboard/bootstrap/resume", "http://foreign.example", p.Session); w.Code != 403 {
+		t.Fatal("foreign session resume accepted")
+	}
+	if w = post("/.zashboard/bootstrap/resume", origin, b.nonce); w.Code != 403 {
+		t.Fatal("nonce reused as session")
+	}
+	b.sessionExpiry = time.Now().Add(-time.Second)
+	if w = post("/.zashboard/bootstrap/resume", origin, p.Session); w.Code != 403 || strings.Contains(w.Body.String(), secret) {
+		t.Fatal("expired session accepted")
 	}
 	if w = post("/.zashboard/bootstrap/ack", origin, b.nonce); w.Code != 409 {
 		t.Fatal("replayed ack")
