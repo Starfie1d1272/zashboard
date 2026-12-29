@@ -85,7 +85,7 @@ func (a *application) historyCommand(ctx context.Context, args []string) result 
 	}
 	if args[0] == "service" {
 		if len(args) == 1 || oneOf(args[1], "--help", "-h", "help") {
-			s := historyInstallHelp
+			s := historyInstallHelp + "\n" + recorderServiceHelp
 			return verified("help", "", map[string]string{"help": s}, s)
 		}
 		if oneOf(args[1], "install", "update") {
