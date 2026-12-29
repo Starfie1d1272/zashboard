@@ -15,9 +15,15 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	var membership row
 	latest := map[string]row{}
 	streams := map[string]row{}
-	for _, r := range h.ids {
+	var candidates []journalFrame
+	for _, fm := range h.frames {
+		if fm.min <= asOf && fm.kinds&(kindBit("provider")|kindBit("coverage")|kindBit("health")) != 0 {
+			candidates = append(candidates, fm)
+		}
+	}
+	err := h.walk(candidates, func(r row) error {
 		if r.Observed > asOf {
-			continue
+			return nil
 		}
 		switch r.Kind {
 		case "provider":
@@ -35,10 +41,11 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 				latest[n] = r
 			}
 		}
-	}
+		return nil
+	})
 	membershipState := "observed"
 	switch {
-	case h.storageError:
+	case h.storageError || err != nil:
 		membershipState = "journal_unavailable"
 	case membership.Data["membershipIncomplete"] == true:
 		membershipState = "incomplete"
@@ -100,7 +107,7 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	for s, r := range streams {
 		coverage[s] = Data{"state": r.Data["state"], "at": r.Observed, "reason": r.Data["reason"]}
 	}
-	return Data{"version": 1, "storageError": h.storageError, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": len(names), "membershipState": membershipState, "membershipObservedAt": membership.Observed, "passed": ok, "failed": bad, "unknown": unknown, "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
+	return Data{"version": 1, "storageError": h.storageError || err != nil, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": len(names), "membershipState": membershipState, "membershipObservedAt": membership.Observed, "passed": ok, "failed": bad, "unknown": unknown, "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
 }
 func jsonUnmarshalStrings(v any, out *[]string) bool {
 	switch a := v.(type) {

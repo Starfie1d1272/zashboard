@@ -1,0 +1,510 @@
+package main
+
+import (
+	"bufio"
+	"bytes"
+	"compress/gzip"
+	"crypto/sha256"
+	"encoding/binary"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"sync"
+)
+
+const (
+	journalMagic      = "ZRJ2\r\n"
+	journalHeaderSize = len(journalMagic) + sha256.Size
+	frameHeaderSize   = 8
+	frameRawLimit     = 1 << 20
+	frameTarget       = 256 << 10
+)
+
+type journalFrame struct {
+	offset, size             int64
+	min, max                 string
+	healthMinAt, healthMaxAt string
+	kinds                    uint16
+	count                    int
+	bloom                    []uint64
+}
+
+func kindBit(k string) uint16 {
+	switch k {
+	case "operation":
+		return 1
+	case "group":
+		return 2
+	case "health":
+		return 4
+	case "connection":
+		return 8
+	case "provider":
+		return 16
+	case "controller":
+		return 32
+	case "coverage":
+		return 64
+	case "summary":
+		return 128
+	default:
+		return 256
+	}
+}
+
+func (f *journalFrame) bloomLocations(hash [12]byte, visit func(uint64) bool) bool {
+	if len(f.bloom) == 0 {
+		return true
+	}
+	n := uint64(len(f.bloom)) * 64
+	a := binary.BigEndian.Uint64(hash[:8])
+	b := uint64(binary.BigEndian.Uint32(hash[8:])) | 1
+	for i := uint64(0); i < 4; i++ {
+		if !visit((a + i*b) % n) {
+			return false
+		}
+	}
+	return true
+}
+func (f *journalFrame) maybe(hash [12]byte) bool {
+	return f.bloomLocations(hash, func(k uint64) bool { return f.bloom[k/64]&(1<<(k%64)) != 0 })
+}
+func (f *journalFrame) observe(v row) {
+	if len(f.bloom) > 0 {
+		if hash, ok := eventHash(v.ID); ok {
+			f.bloomLocations(hash, func(k uint64) bool { f.bloom[k/64] |= 1 << (k % 64); return true })
+		}
+	}
+
+	if f.min == "" || v.Observed < f.min {
+		f.min = v.Observed
+	}
+	if v.Observed > f.max {
+		f.max = v.Observed
+	}
+	if v.Kind == "health" {
+		if f.healthMinAt == "" || v.At < f.healthMinAt {
+			f.healthMinAt = v.At
+		}
+		if v.At > f.healthMaxAt {
+			f.healthMaxAt = v.At
+		}
+	}
+	f.kinds |= kindBit(v.Kind)
+	f.count++
+}
+
+func parseRow(line []byte, id string) (row, error) {
+	var v row
+	d := json.NewDecoder(bytes.NewReader(line))
+	d.UseNumber()
+	if e := d.Decode(&v); e != nil || v.Backend != id || len(v.Observed) < 10 || v.ID == "" || v.Data == nil || d.Decode(&struct{}{}) != io.EOF {
+		return v, errors.New("invalid journal record")
+	}
+	v.bytes = len(line)
+	return v, nil
+}
+
+// Each batch is an independently checksummed gzip member. The bounded raw
+// length protects even a corrupt file from allocating a decompression bomb.
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
+func writeFrame(w io.Writer, raw []byte) (int64, error) {
+	if len(raw) == 0 {
+		return 0, nil
+	}
+	if len(raw) > frameRawLimit {
+		return 0, errors.New("journal frame exceeds raw ceiling")
+	}
+	var compressed bytes.Buffer
+	z := gzipWriters.Get().(*gzip.Writer)
+	z.Reset(&compressed)
+	defer func() { z.Reset(io.Discard); gzipWriters.Put(z) }()
+	if _, e := z.Write(raw); e != nil {
+		return 0, e
+	}
+	if e := z.Close(); e != nil {
+		return 0, e
+	}
+	var hdr [frameHeaderSize]byte
+	binary.BigEndian.PutUint32(hdr[:4], uint32(compressed.Len()))
+	binary.BigEndian.PutUint32(hdr[4:], uint32(len(raw)))
+	if _, e := w.Write(hdr[:]); e != nil {
+		return 0, e
+	}
+	if _, e := compressed.WriteTo(w); e != nil {
+		return 0, e
+	}
+	return frameHeaderSize + int64(binary.BigEndian.Uint32(hdr[:4])), nil
+}
+
+func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+	f := journalFrame{offset: offset}
+	var hdr [frameHeaderSize]byte
+	if remaining < frameHeaderSize {
+		return f, io.ErrUnexpectedEOF
+	}
+	if _, e := r.ReadAt(hdr[:], offset); e != nil {
+		return f, e
+	}
+	n, raw := int64(binary.BigEndian.Uint32(hdr[:4])), int64(binary.BigEndian.Uint32(hdr[4:]))
+	if n <= 0 || n > frameRawLimit+65536 || raw <= 0 || raw > frameRawLimit {
+		return f, errors.New("invalid journal frame size")
+	}
+	f.size = n + frameHeaderSize
+	if buildIndex {
+		f.bloom = make([]uint64, max(4, int((raw/100*12+63)/64)))
+	}
+	if f.size > remaining {
+		return f, io.ErrUnexpectedEOF
+	}
+	z, e := gzip.NewReader(io.NewSectionReader(r, offset+frameHeaderSize, n))
+	if e != nil {
+		return f, fmt.Errorf("invalid journal gzip header: %w", e)
+	}
+	defer z.Close()
+	z.Multistream(false)
+	br := bufio.NewReader(io.LimitReader(z, raw+1))
+	var total int64
+	for {
+		line, err := br.ReadBytes('\n')
+		total += int64(len(line))
+		if total > raw {
+			return f, errors.New("journal frame expanded beyond declared size")
+		}
+		if len(line) > 0 {
+			if err != nil {
+				return f, errors.New("incomplete journal row")
+			}
+			v, e := parseRow(line, id)
+			if e != nil {
+				return f, e
+			}
+			f.observe(v)
+			if visit != nil {
+				if e = visit(v); e != nil {
+					return f, e
+				}
+			}
+		}
+		if err == io.EOF {
+			break
+		}
+		if err != nil {
+			return f, fmt.Errorf("invalid journal frame: %w", err)
+		}
+	}
+	if total != raw {
+		return f, errors.New("journal frame raw length mismatch")
+	}
+	return f, nil
+}
+
+func fileSHA(path string) ([sha256.Size]byte, error) {
+	var result [sha256.Size]byte
+	f, e := os.Open(path)
+	if e != nil {
+		return result, e
+	}
+	defer f.Close()
+	h := sha256.New()
+	if _, e = io.Copy(h, f); e != nil {
+		return result, e
+	}
+	copy(result[:], h.Sum(nil))
+	return result, nil
+}
+
+func createJournal(path string, legacy [sha256.Size]byte) error {
+	f, e := os.CreateTemp(filepath.Dir(path), ".recorder-create-"+strings.TrimSuffix(filepath.Base(path), ".journal")+"-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(f.Name())
+	defer f.Close()
+	if _, e = f.Write(append([]byte(journalMagic), legacy[:]...)); e != nil {
+		return e
+	}
+	if e = f.Sync(); e != nil {
+		return e
+	}
+	if e = f.Close(); e != nil {
+		return e
+	}
+	_, e = publishJournal(f.Name(), path)
+	return e
+}
+
+func journalIdentity(f *os.File) ([sha256.Size]byte, error) {
+	var hash [sha256.Size]byte
+	var hdr [journalHeaderSize]byte
+	if _, e := f.ReadAt(hdr[:], 0); e != nil {
+		return hash, e
+	}
+	if string(hdr[:len(journalMagic)]) != journalMagic {
+		return hash, errors.New("unsupported journal format")
+	}
+	copy(hash[:], hdr[len(journalMagic):])
+	return hash, nil
+}
+
+// Import without changing the legacy file. The exclusive destination is
+// published only after all original bytes round-trip through the new frames.
+// If an old recorder changes the legacy authority after import, startup fails
+// rather than silently choosing between two different histories.
+func migrateJournal(path, legacy, id string, budget int64) error {
+	src, e := os.Open(legacy)
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	st, e := src.Stat()
+	if e != nil {
+		return e
+	}
+	if st.Size() > 2*budget+(4<<20) {
+		return errors.New("legacy journal exceeds migration safety ceiling; increase budget explicitly")
+	}
+	expected, e := fileSHA(legacy)
+	if e != nil {
+		return e
+	}
+	dst, e := os.CreateTemp(filepath.Dir(path), ".recorder-migrate-"+id+"-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(dst.Name())
+	defer dst.Close()
+	if _, e = dst.Write(append([]byte(journalMagic), expected[:]...)); e != nil {
+		return e
+	}
+	br := bufio.NewReader(src)
+	var raw bytes.Buffer
+	size := int64(journalHeaderSize)
+	var sourceRows int
+	flush := func() error { n, e := writeFrame(dst, raw.Bytes()); size += n; raw.Reset(); return e }
+	for {
+		line, err := br.ReadBytes('\n')
+		if err == io.EOF && len(line) == 0 {
+			break
+		}
+		if err != nil {
+			return errors.New("legacy journal has an incomplete row; original left untouched")
+		}
+		if len(line) > frameRawLimit {
+			return errors.New("legacy record exceeds frame ceiling; original left untouched")
+		}
+		if _, e = parseRow(line, id); e != nil {
+			return e
+		}
+		sourceRows++
+		if raw.Len() > 0 && raw.Len()+len(line) > frameTarget {
+			if e = flush(); e != nil {
+				return e
+			}
+		}
+		raw.Write(line)
+	}
+	if e = flush(); e != nil {
+		return e
+	}
+	if size > budget {
+		return errors.New("compressed legacy journal exceeds budget; original left untouched")
+	}
+	if e = dst.Sync(); e != nil {
+		return e
+	}
+	// Validate the destination CRCs and row order independently. Also verify
+	// the decompressed bytes, not just the number of events.
+	verifyHash := sha256.New()
+	count := 0
+	for off := int64(journalHeaderSize); off < size; {
+		fm, e := readFrame(dst, off, size-off, id, false, func(v row) error { count++; return nil })
+		if e != nil {
+			return e
+		}
+		z, e := gzip.NewReader(io.NewSectionReader(dst, off+frameHeaderSize, fm.size-frameHeaderSize))
+		if e != nil {
+			return e
+		}
+		if _, e = io.Copy(verifyHash, z); e != nil {
+			z.Close()
+			return e
+		}
+		z.Close()
+		off += fm.size
+	}
+	current, e := fileSHA(legacy)
+	if e != nil || current != expected || !bytes.Equal(verifyHash.Sum(nil), expected[:]) || count != sourceRows {
+		return errors.New("legacy journal changed or migration verification failed")
+	}
+	if e = dst.Close(); e != nil {
+		return e
+	}
+	if _, e = os.Stat(path); !os.IsNotExist(e) {
+		return errors.New("journal already exists")
+	}
+	_, e = publishJournal(dst.Name(), path)
+	return e
+}
+
+func validateLegacy(path string, expected [sha256.Size]byte) error {
+	_, e := os.Stat(path)
+	if os.IsNotExist(e) {
+		return nil
+	}
+	if e != nil {
+		return e
+	}
+	got, e := fileSHA(path)
+	if e != nil {
+		return e
+	}
+	if got != expected {
+		return errors.New("legacy journal changed after migration; reconcile offline before recording")
+	}
+	return nil
+}
+
+func scanFrames(f *os.File, id string, repairTail bool, visit func(row) error) ([]journalFrame, int64, error) {
+	st, e := f.Stat()
+	if e != nil {
+		return nil, 0, e
+	}
+	var frames []journalFrame
+	off := int64(journalHeaderSize)
+	for off < st.Size() {
+		fm, e := readFrame(f, off, st.Size()-off, id, true, nil)
+		if e == io.ErrUnexpectedEOF && repairTail {
+			// Leave the original intact. openHistory atomically replaces
+			// the good prefix *and* an explicit repair marker.
+			break
+		}
+		if e != nil {
+			return nil, 0, e
+		}
+		if visit != nil {
+			if _, e = readFrame(f, off, fm.size, id, false, visit); e != nil {
+				return nil, 0, e
+			}
+		}
+		frames = append(frames, fm)
+		off += fm.size
+	}
+	return frames, off, nil
+}
+
+func appendRawBatch(w io.Writer, rows []row) (int64, error) {
+	var raw bytes.Buffer
+	var size int64
+	flush := func() error { n, e := writeFrame(w, raw.Bytes()); size += n; raw.Reset(); return e }
+	for _, v := range rows {
+		line := encoded(v)
+		if len(line)+1 > frameRawLimit {
+			return size, errors.New("event exceeds journal frame ceiling")
+		}
+		if raw.Len() > 0 && raw.Len()+len(line)+1 > frameTarget {
+			if e := flush(); e != nil {
+				return size, e
+			}
+		}
+		raw.Write(line)
+		raw.WriteByte('\n')
+	}
+	return size, flush()
+}
+
+// Compare heterogeneous API objects without retaining serialized duplicates.
+func equalData(a, b any) bool        { return bytes.Equal(encoded(a), encoded(b)) }
+func validJournalKey(id string) bool { return len(id) == 24 && !strings.HasPrefix(id, "op:") }
+
+// Called only after the OS lock is held and the authoritative journal is
+// verified. Incomplete temporary files with no recognizable header are not
+// removed: the recorder cannot establish their ownership.
+func cleanupJournalTemps(dir, id string) {
+	for _, prefix := range []string{".recorder-migrate-" + id + "-", ".recorder-compact-" + id + "-", ".recorder-create-" + id + "-"} {
+		entries, _ := os.ReadDir(dir)
+		for _, entry := range entries {
+			if !strings.HasPrefix(entry.Name(), prefix) || !entry.Type().IsRegular() {
+				continue
+			}
+			path := filepath.Join(dir, entry.Name())
+			f, e := os.Open(path)
+			if e != nil {
+				continue
+			}
+			var hdr [len(journalMagic)]byte
+			_, e = io.ReadFull(f, hdr[:])
+			f.Close()
+			if e == nil && string(hdr[:]) == journalMagic {
+				_ = os.Remove(path)
+			}
+		}
+	}
+}
+
+// Offline downgrade/export: verify each frame before copying its original
+// record bytes, publish only to a previously absent path, never touch either
+// authority journal. The same OS lock excludes a live recorder.
+func exportLegacyJournal(dir string, b Backend, output string) error {
+	if _, e := os.Stat(output); !os.IsNotExist(e) {
+		return errors.New("export destination already exists or cannot be checked")
+	}
+	lock, e := lockJournal(filepath.Join(dir, b.ID+".lock"))
+	if e != nil {
+		return e
+	}
+	defer lock.Close()
+	src, e := os.Open(filepath.Join(dir, b.ID+".journal"))
+	if e != nil {
+		return e
+	}
+	defer src.Close()
+	identity, e := journalIdentity(src)
+	if e != nil {
+		return e
+	}
+	if e = validateLegacy(filepath.Join(dir, b.ID+".jsonl"), identity); e != nil {
+		return e
+	}
+	if b.URL != "" {
+		raw, e := os.ReadFile(filepath.Join(dir, b.ID+".authority"))
+		if e != nil || string(raw) != b.URL {
+			return errors.New("journal authority mismatch")
+		}
+	}
+	frames, _, e := scanFrames(src, b.ID, false, nil)
+	if e != nil {
+		return e
+	}
+	dst, e := os.CreateTemp(filepath.Dir(output), ".recorder-export-*")
+	if e != nil {
+		return e
+	}
+	defer os.Remove(dst.Name())
+	defer dst.Close()
+	for _, fm := range frames {
+		z, e := gzip.NewReader(io.NewSectionReader(src, fm.offset+frameHeaderSize, fm.size-frameHeaderSize))
+		if e != nil {
+			return e
+		}
+		if _, e = io.Copy(dst, z); e != nil {
+			z.Close()
+			return e
+		}
+		z.Close()
+	}
+	if e = dst.Sync(); e != nil {
+		return e
+	}
+	if e = dst.Close(); e != nil {
+		return e
+	}
+	// Link is an atomic no-replace publish on supported local filesystems.
+	// Export on a filesystem without hard links is refused, not overwritten.
+	return os.Link(dst.Name(), output)
+}

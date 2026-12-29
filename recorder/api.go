@@ -97,7 +97,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		reply(w, 200, Data{"id": op.ID, "stored": true})
-	case "history", "capabilities", "diagnostics":
+	case "history", "capabilities", "diagnostics", "aggregate":
 		if r.Method != "GET" {
 			fail(w, 405, "method_not_allowed")
 			return
@@ -146,7 +146,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		filters := map[string]string{}
 		for k := range q {
 			switch k {
-			case "source", "group", "provider", "node", "target", "host", "connectionId":
+			case "source", "group", "provider", "node", "target", "host", "connectionId", "chain", "providerChain", "rule", "rulePayload", "destinationIP", "process":
 				filters[k] = q.Get(k)
 			case "kind", "from", "to", "limit", "cursor":
 			default:
@@ -154,9 +154,23 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 		}
+		if p[3] == "aggregate" {
+			start, se := time.Parse(time.RFC3339Nano, from)
+			end, ee := time.Parse(time.RFC3339Nano, to)
+			if se != nil || ee != nil || end.Sub(start) > 24*time.Hour || q.Has("cursor") || q.Has("kind") {
+				fail(w, 400, "explicit_aggregate_window_up_to_24h_required")
+				return
+			}
+			reply(w, 200, h.aggregate(from, to, filters))
+			return
+		}
 		res, e := h.page(from, to, q.Get("kind"), q.Get("cursor"), limit, filters)
 		if e != nil {
-			fail(w, 400, "invalid_cursor")
+			if errors.Is(e, errInvalidCursor) {
+				fail(w, 400, "invalid_cursor")
+			} else {
+				fail(w, 503, "journal_unavailable")
+			}
 			return
 		}
 		res["coverage"].(Data)["intervalSeconds"] = s.c.Interval

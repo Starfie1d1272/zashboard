@@ -139,11 +139,20 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 		put(d, "target", target)
 		key := string(encoded([]string{name, providerName, target}))
 		v := h.event("health", at, ts, key, d)
-		_, seriesPreviouslyObserved := h.last["k:"+digest(key)]
-		if seriesPreviouslyObserved && h.healthFloor != "" && at <= h.healthFloor {
-			return
+		if !h.has(v) {
+			cut := h.healthFloors[v.Key]
+			if cut == "" {
+				cut = h.oldestDropped
+			}
+			if cut != "" && at <= cut {
+				// Preserve the observed late sample and its stable ID; we
+				// cannot tell whether its original event was already rolled
+				// up, so never count it as another unique archived result.
+				v.Data["retentionUncertain"] = true
+				h.lateHealth++
+			}
+			*out = append(*out, v)
 		}
-		*out = append(*out, v)
 	}
 	attributed := map[healthSample]bool{}
 	for target, history := range p.Extra {
@@ -255,6 +264,17 @@ func (h *history) poll(ctx context.Context, b Backend) {
 		}
 	}
 	if b.Connections && outcomes["connections"] == "" {
+		active := map[string]bool{}
+		for _, c := range conns.Connections {
+			if c.ID != "" {
+				active["k:"+digest("conn:"+c.ID)] = true
+			}
+		}
+		for key, v := range h.last {
+			if v.Kind == "connection" && !active[key] {
+				delete(h.last, key)
+			}
+		}
 		for _, c := range conns.Connections {
 			if c.ID == "" {
 				continue
@@ -271,12 +291,32 @@ func (h *history) poll(ctx context.Context, b Backend) {
 			p, ok := h.last["k:"+digest(key)]
 			if ok && string(encoded(p.Data["chains"])) == string(encoded(c.Chains)) {
 				t, _ := time.Parse(time.RFC3339Nano, p.Observed)
-				if time.Since(t) < 5*time.Minute && string(encoded(p.Data["providerChains"])) == string(encoded(d["providerChains"])) {
+				current, _ := time.Parse(time.RFC3339Nano, ts)
+				// Observe metadata/route changes immediately; traffic-counter-only
+				// updates retain the existing five-minute coalescing contract.
+				oldMeta, newMeta := Data{}, Data{}
+				for k, v := range p.Data {
+					if k != "upload" && k != "download" {
+						oldMeta[k] = v
+					}
+				}
+				for k, v := range d {
+					if k != "upload" && k != "download" {
+						newMeta[k] = v
+					}
+				}
+				if current.Sub(t) < 5*time.Minute && equalData(oldMeta, redact(newMeta, h.secrets)) {
 					continue
 				}
 			}
 			h.state(&out, "connection", key, ts, d)
 		}
+	}
+	if h.lateHealth > 0 {
+		h.setStream(&out, "health-retention", "partial", "archived_series_replay_uncertain", ts)
+		h.lateHealth = 0
+	} else if h.streams["health-retention"].State == "partial" {
+		h.setStream(&out, "health-retention", "ok", "", ts)
 	}
 	h.pollAt = ts
 	sort.SliceStable(out, func(i, j int) bool { return out[i].ID < out[j].ID })

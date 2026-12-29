@@ -36,7 +36,7 @@ func BenchmarkFourSyntheticDays(t *testing.B) {
 					t.Fatal(e)
 				}
 				if tick%288 == 287 {
-					t.Logf("budgetMiB=%d syntheticDay=%d disk=%d rows=%d droppedThrough=%s", budget>>20, tick/288+1, h.size, len(h.rows), h.oldestDropped)
+					t.Logf("budgetMiB=%d syntheticDay=%d disk=%d rows=%d droppedThrough=%s", budget>>20, tick/288+1, h.size, h.rowCount, h.oldestDropped)
 				}
 			}
 			runtime.GC()

@@ -14,10 +14,20 @@ type bucket struct {
 	LastFail     string `json:"lastFailAt,omitempty"`
 	Unattributed bool   `json:"overflow,omitempty"`
 }
+type routeSampleBucket struct {
+	Node         string `json:"node,omitempty"`
+	Provider     string `json:"provider,omitempty"`
+	Group        string `json:"group,omitempty"`
+	Samples      int    `json:"samples"`
+	LastObserved string `json:"lastObservedAt,omitempty"`
+	Overflow     bool   `json:"overflow,omitempty"`
+}
 type dayRollup struct {
-	health map[[2]string]bucket
-	other  bucket
-	errors map[string]int
+	routes      map[[3]string]routeSampleBucket
+	otherRoutes routeSampleBucket
+	health      map[[2]string]bucket
+	other       bucket
+	errors      map[string]int
 }
 
 func (d *dayRollup) add(b bucket) {
@@ -48,9 +58,48 @@ func (d *dayRollup) add(b bucket) {
 		d.health[k] = p
 	}
 }
+func (d *dayRollup) addRoute(b routeSampleBucket) {
+	if d.routes == nil {
+		d.routes = map[[3]string]routeSampleBucket{}
+	}
+	k := [3]string{b.Node, b.Provider, b.Group}
+	p, found := d.routes[k]
+	other := b.Overflow || len(k[0])+len(k[1])+len(k[2]) > 512 || (!found && len(d.routes) >= 24)
+	if other {
+		p = d.otherRoutes
+		p.Overflow = true
+	} else {
+		p.Node, p.Provider, p.Group = k[0], k[1], k[2]
+	}
+	p.Samples += b.Samples
+	if p.LastObserved < b.LastObserved {
+		p.LastObserved = b.LastObserved
+	}
+	if other {
+		d.otherRoutes = p
+	} else {
+		d.routes[k] = p
+	}
+}
 func (d *dayRollup) ingest(r row) {
 	switch r.Kind {
+	case "connection":
+		var chain, providers []string
+		jsonUnmarshalStrings(r.Data["chains"], &chain)
+		jsonUnmarshalStrings(r.Data["providerChains"], &providers)
+		b := routeSampleBucket{Samples: 1, LastObserved: r.Observed}
+		if len(chain) > 0 {
+			b.Node = chain[0]
+			b.Group = chain[len(chain)-1]
+		}
+		if len(providers) > 0 {
+			b.Provider = providers[0]
+		}
+		d.addRoute(b)
 	case "health":
+		if r.Data["retentionUncertain"] == true {
+			return
+		}
 		p, _ := r.Data["provider"].(string)
 		t, _ := r.Data["target"].(string)
 		b := bucket{Provider: p, Target: t}
@@ -72,6 +121,11 @@ func (d *dayRollup) ingest(r row) {
 			d.errors[k+":"+why]++
 		}
 	case "summary":
+		var routes []routeSampleBucket
+		_ = json.Unmarshal(encoded(r.Data["routeSamples"]), &routes)
+		for _, b := range routes {
+			d.addRoute(b)
+		}
 		var bs []bucket
 		_ = json.Unmarshal(encoded(r.Data["healthResults"]), &bs)
 		for _, b := range bs {
@@ -88,6 +142,26 @@ func (d *dayRollup) ingest(r row) {
 	}
 }
 func (d *dayRollup) finish(data Data) {
+	if len(d.routes) > 0 || d.otherRoutes.Overflow {
+		rows := make([]routeSampleBucket, 0, len(d.routes)+1)
+		for _, b := range d.routes {
+			rows = append(rows, b)
+		}
+		sort.Slice(rows, func(i, j int) bool {
+			a, b := rows[i], rows[j]
+			if a.Group != b.Group {
+				return a.Group < b.Group
+			}
+			if a.Provider != b.Provider {
+				return a.Provider < b.Provider
+			}
+			return a.Node < b.Node
+		})
+		if d.otherRoutes.Overflow {
+			rows = append(rows, d.otherRoutes)
+		}
+		data["routeSamples"] = rows
+	}
 	if len(d.health) > 0 || d.other.Unattributed {
 		bs := make([]bucket, 0, len(d.health)+1)
 		for _, v := range d.health {
@@ -112,6 +186,8 @@ func important(v row) bool {
 	switch v.Kind {
 	case "operation", "provider", "group":
 		return true
+	case "health":
+		return v.Data["success"] == false
 	case "coverage":
 		return v.Data["state"] == "error" || v.Data["state"] == "partial" || v.Data["state"] == "unknown"
 	}

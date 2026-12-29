@@ -125,9 +125,14 @@ func TestPassiveMultiBackendEndToEnd(t *testing.T) {
 	if !bytes.Contains(data, []byte("real-node")) || !bytes.Contains(data, []byte(`"destinationGeoIP":["jp","asia"]`)) || !bytes.Contains(data, []byte("203.0.113.9")) || bytes.Contains(data, []byte("predicted-not-proof")) {
 		t.Fatal("actual chain missing")
 	}
-	raw, _ := os.ReadFile(h.path)
-	if bytes.Contains(raw, []byte(secret)) || bytes.Contains(raw, []byte("name:pass")) {
-		t.Fatal("credential leak")
+	if e = h.walk(h.frames, func(v row) error {
+		raw := encoded(v)
+		if bytes.Contains(raw, []byte(secret)) || bytes.Contains(raw, []byte("name:pass")) {
+			return fmt.Errorf("credential leak")
+		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
 	}
 	if h2.streams["providers"].State != "error" || h2.streams["connections"].State != "disabled" {
 		t.Fatal("missing explicit partial coverage")
@@ -195,15 +200,18 @@ func TestJournalBudgetAndRetention(t *testing.T) {
 		t.Fatalf("missing retention evidence")
 	}
 	found := false
-	for _, v := range h.rows {
+	if e = h.walk(h.frames, func(v row) error {
 		if v.Kind == "summary" && len(encoded(v.Data["healthResults"])) > 10 {
 			found = true
 		}
+		return nil
+	}); e != nil {
+		t.Fatal(e)
 	}
 	if !found {
 		t.Fatal("lost outcome summaries")
 	}
-	t.Logf("2500 samples, 64KiB hard cap, final journal=%d bytes, retained rows=%d", h.size, len(h.rows))
+	t.Logf("2500 samples, 64KiB hard cap, final journal=%d bytes, retained rows=%d", h.size, h.rowCount)
 }
 func TestFreshnessDenominatorAndAuthority(t *testing.T) {
 	dir := t.TempDir()
