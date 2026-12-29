@@ -23,6 +23,17 @@ def controller(version, *, secret=None, redirect=None):
         def log_message(self, *_):
             pass
 
+        def do_PUT(self):
+            methods.append((self.path, self.headers.get('Authorization')))
+            if self.path != '/controller/proxies/fixture':
+                self.send_error(404)
+                return
+            payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
+            assert payload in ({'name': 'first'}, {'name': 'second'})
+            self.server.selected = payload['name']
+            self.send_response(500 if payload['name'] == 'first' else 204)
+            self.end_headers()
+
         def do_GET(self):
             methods.append((self.path, self.headers.get('Authorization')))
             if redirect:
@@ -39,6 +50,24 @@ def controller(version, *, secret=None, redirect=None):
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
             body = {'version': version, 'meta': True} if self.path.endswith('/version') else {'hello': 'mihomo'}
+            group = {'name': 'fixture', 'type': 'Selector', 'now': getattr(self.server, 'selected', 'first'),
+                     'all': ['first', 'second'], 'history': []}
+            if self.path.endswith('/group'):
+                body = {'proxies': [group]}
+            elif self.path.endswith('/group/fixture'):
+                body = group
+            elif self.path.endswith('/group/weights'):
+                body = {'weights': {}, 'errors': {}}
+            elif self.path.endswith('/rules'):
+                body = {'rules': []}
+            elif self.path.endswith('/configs'):
+                body = {'mode': 'rule', 'secret': TOKEN}
+            elif self.path.endswith('/proxies') and not self.path.endswith('/providers/proxies'):
+                body = {'proxies': {'fixture': group, TOKEN: {'name': TOKEN, 'type': 'Direct'}}}
+            elif self.path.endswith('/connections'):
+                body = {'connections': [], 'uploadTotal': 0, 'downloadTotal': 0}
+            elif self.path.endswith('/providers/proxies'):
+                body = {'providers': {}}
             self.wfile.write(json.dumps(body).encode())
 
     with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as srv:
@@ -122,6 +151,24 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     invoke('profile', 'add', 'redirect', '--url', r, '--token-env', 'ZS_TEST_TOKEN')
     assert invoke('status', '--profile', 'redirect', expect=1)['error']['code'] == 'redirect'
     assert len(redirected) == 1 and len(second) == 1
+    for domain in ('groups', 'nodes', 'test', 'providers', 'rules', 'connections', 'traffic', 'memory',
+                   'logs', 'config', 'dns', 'cache', 'geo', 'core', 'ui', 'smart'):
+        assert f' {domain} ' in invoke(domain, '--help')['data']['help']
+    assert invoke('groups', 'list', '--profile', 'a')['state'] == 'verified'
+    changed = invoke('groups', 'select', 'fixture', 'second', '--profile', 'a')
+    assert changed['state'] == 'verified' and changed['data']['trafficRouteVerified'] is False
+    assert invoke('groups', 'show', 'fixture', '--profile', 'a')['data']['now'] == 'second'
+    writes_before = first.count(('/controller/proxies/fixture', f'Bearer {TOKEN}'))
+    uncertain = invoke('groups', 'select', 'fixture', 'first', '--profile', 'a', expect=4)
+    assert uncertain['state'] == 'unknown' and uncertain['error']['httpStatus'] == 500
+    assert first.count(('/controller/proxies/fixture', f'Bearer {TOKEN}')) == writes_before + 1
+    assert invoke('groups', 'show', 'fixture', '--profile', 'a')['data']['now'] == 'first'
+    assert invoke('nodes', 'list', '--profile', 'a')['state'] == 'verified'
+    assert invoke('rules', 'list', '--profile', 'a')['state'] == 'verified'
+    assert invoke('connections', 'list', '--profile', 'a')['state'] == 'verified'
+    assert invoke('providers', 'proxies', 'list', '--profile', 'a')['state'] == 'verified'
+    assert invoke('config', 'get', 'mode', '--profile', 'a')['data']['value'] == 'rule'
+    assert invoke('smart', 'weights', '--profile', 'b')['state'] == 'verified'
     invoke('profile', 'remove', 'a')
     assert invoke('status', expect=1)['error']['code'] == 'profile_required'
     assert invoke('status', '--profile', 'missing', expect=1)['error']['code'] == 'profile_not_found'

@@ -87,14 +87,15 @@ func (c *controllerClient) request(ctx context.Context, method string, segments 
 	}
 	resp, err := c.http.Do(req)
 	if err != nil {
+
 		var n net.Error
 		if errors.Is(err, context.Canceled) {
-			return unknown("cancelled", "Controller request was cancelled")
+			return requestUnknown(method, "cancelled", "Controller request was cancelled")
 		}
 		if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &n) && n.Timeout()) {
-			return unknown("timeout", "Controller request timed out; verify the selected profile and Controller")
+			return requestUnknown(method, "timeout", "Controller request timed out; verify the selected profile and Controller")
 		}
-		return unknown("transport", "Cannot reach the Controller with this profile; verify address, transport and TLS")
+		return requestUnknown(method, "transport", "Cannot reach the Controller with this profile; verify address, transport and TLS")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
@@ -110,7 +111,11 @@ func (c *controllerClient) request(ctx context.Context, method string, segments 
 			if resp.StatusCode >= 300 && resp.StatusCode < 400 {
 				e = failure("redirect", "Controller returned a redirect; configure its final address explicitly")
 			} else {
-				e = failure("controller_http_error", fmt.Sprintf("Controller returned HTTP %d", resp.StatusCode))
+				if resp.StatusCode >= 500 && !oneOf(method, http.MethodGet, http.MethodHead) {
+					e = requestUnknown(method, "mutation_unconfirmed", fmt.Sprintf("Controller returned HTTP %d", resp.StatusCode))
+				} else {
+					e = failure("controller_http_error", fmt.Sprintf("Controller returned HTTP %d", resp.StatusCode))
+				}
 			}
 		}
 		e.HTTPStatus = resp.StatusCode
@@ -121,9 +126,16 @@ func (c *controllerClient) request(ctx context.Context, method string, segments 
 	}
 	data, err := io.ReadAll(io.LimitReader(resp.Body, bodyLimit+1))
 	if err != nil || len(data) > bodyLimit || json.Unmarshal(data, dst) != nil {
-		return unknown("invalid_response", "Controller response was unreadable or did not match the expected shape")
+		return requestUnknown(method, "invalid_response", "Controller response was unreadable or did not match the expected shape")
 	}
 	return nil
+}
+
+func requestUnknown(method, code, message string) *commandError {
+	if !oneOf(method, http.MethodGet, http.MethodHead) {
+		message += "; the write may have taken effect. Inspect state before retrying"
+	}
+	return unknown(code, message)
 }
 
 type controllerVersion struct {
