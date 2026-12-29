@@ -119,6 +119,27 @@ func (c *controllerClient) request(ctx context.Context, method string, segments 
 			}
 		}
 		e.HTTPStatus = resp.StatusCode
+		// Only known probe routes need to distinguish a real measurement failure
+		// from an arbitrary gateway 503/504. Never preserve or print the raw body.
+		if method == http.MethodGet && (resp.StatusCode == 503 || resp.StatusCode == 504) {
+			nodeProbe := (len(segments) == 3 && segments[0] == "proxies" && segments[2] == "delay") ||
+				(len(segments) == 5 && segments[0] == "providers" && segments[1] == "proxies" && segments[4] == "healthcheck")
+			groupProbe := len(segments) == 3 && segments[0] == "group" && segments[2] == "delay"
+			if nodeProbe || groupProbe {
+				var payload struct {
+					Message string `json:"message"`
+				}
+				if b, readErr := io.ReadAll(io.LimitReader(resp.Body, 4097)); readErr == nil && len(b) <= 4096 && json.Unmarshal(b, &payload) == nil {
+					switch {
+					case nodeProbe && resp.StatusCode == 503 && payload.Message == "An error occurred in the delay test",
+						nodeProbe && resp.StatusCode == 504 && payload.Message == "Timeout":
+						e.probeReply = "node_failure"
+					case groupProbe && resp.StatusCode == 504 && payload.Message == "get delay: all proxies timeout":
+						e.probeReply = "group_no_samples"
+					}
+				}
+			}
+		}
 		return e
 	}
 	if dst == nil {
