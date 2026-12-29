@@ -82,7 +82,7 @@ if action == 'show':
     props = {'LoadState':'loaded','ActiveState':'active' if pid() else 'inactive',
              'UnitFileState':'enabled' if enabled.exists() else 'disabled','FragmentPath':str(unit),
              'ExecStart':f'{{ path={binary} ; argv[]={binary} serve --config {config} ; ignore_errors=no ; }}',
-             'NeedDaemonReload':'no'}
+             'NeedDaemonReload':'no','User':'foreign-fixture' if (root / 'foreign-owner').exists() else ''}
     names = [sys.argv[i+1] for i, x in enumerate(sys.argv[:-1]) if x == '-p']
     for name in names:
         value=props.get(name,'')
@@ -113,11 +113,24 @@ elif action != 'daemon-reload': raise SystemExit('unexpected synthetic superviso
         return json.loads(p.stdout)
     try:
         call("init","--config",str(config),"--listen",f"127.0.0.1:{port}","--interval","1")
-        call("service","install","--controller",f"http://127.0.0.1:{server.server_port}","--id","fixture","--secret-env","FIXTURE_CONTROLLER_SECRET")
+        profile = subprocess.run([binary, "--json", "profile", "add", "fixture", "--url",
+                                  f"http://127.0.0.1:{server.server_port}", "--token-env",
+                                  "FIXTURE_CONTROLLER_SECRET"],env=env,capture_output=True,text=True,check=True)
+        assert secret not in profile.stdout + profile.stderr
+        call("service","install","--profile","fixture")
         assert call("service","status")["data"]["serviceState"] == "active"
         assert call("status","--config",str(config))["data"]["healthy"]
         original_config=config.read_bytes()
         original_unit=unit.read_bytes()
+        # The actual installer wrapper must reject a foreign effective owner
+        # before staging or restarting; the synthetic service remains active.
+        foreign = root / "foreign-owner"
+        foreign.touch()
+        rejected = subprocess.run([binary,"--json","history","service","update"],env=env,capture_output=True,text=True,timeout=10)
+        assert rejected.returncode == 1 and json.loads(rejected.stdout)["error"]["code"] == "service_ownership"
+        foreign.unlink()
+        assert config.read_bytes() == original_config and unit.read_bytes() == original_unit
+        assert call("service","status")["data"]["serviceState"] == "active"
         assert call("service","stop")["data"]["serviceState"] == "inactive"
         check=call("verify","--config",str(config),"--id","fixture")["data"]
         assert check["state"] == "verified" and check["rows"] > 0
