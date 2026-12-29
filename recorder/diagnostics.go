@@ -65,6 +65,9 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 			membershipState = "last_known"
 		}
 	}
+	if membershipState == "observed" && h.oldestDropped != "" && membership.Observed <= h.oldestDropped {
+		membershipState = "retention_incomplete"
+	}
 	var names []string
 	_ = jsonUnmarshalStrings(membership.Data["members"], &names)
 	memberCount := len(names)
@@ -88,8 +91,8 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	// Retain only compact evidence for members in the actual denominator,
 	// not entire historical row maps for arbitrary node names.
 	type healthPoint struct {
-		at, id  string
-		success bool
+		at, observed, id string
+		success          bool
 	}
 	latest := map[string]healthPoint{}
 	candidates = nil
@@ -106,7 +109,7 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 			n, _ := r.Data["node"].(string)
 			if memberSet[n] && r.Data["provider"] == provider && r.Data["target"] == target && r.At >= since && r.At <= asOf && r.At > latest[n].at {
 				yes, _ := r.Data["success"].(bool)
-				latest[n] = healthPoint{r.At, r.ID, yes}
+				latest[n] = healthPoint{r.At, r.Observed, r.ID, yes}
 			}
 			return nil
 		}, kindBit("health"))
@@ -116,8 +119,13 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	}
 	ok, bad := 0, 0
 	var evidence, unknown []string
+	healthRetentionIncomplete := false
+	windowCrossesRetention := h.oldestDropped != "" && since <= h.oldestDropped
 	for _, n := range names {
 		v, exists := latest[n]
+		if windowCrossesRetention && (!exists || v.at <= h.oldestDropped || v.observed <= h.oldestDropped) {
+			healthRetentionIncomplete = true
+		}
 		if !exists {
 			unknown = append(unknown, n)
 			continue
@@ -137,6 +145,8 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 		state = "provider_removed"
 	case membershipState != "observed":
 		state = "insufficient_membership_coverage"
+	case healthRetentionIncomplete:
+		state = "insufficient_retention_coverage"
 	case ok > 0 && bad > 0:
 		state = "mixed_test_results"
 	case len(names) > 0 && bad == len(names):
@@ -152,7 +162,7 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 	for key, v := range streams {
 		coverage[key] = Data{"state": v.State, "at": v.At, "reason": v.Reason}
 	}
-	return Data{"version": 1, "storageError": h.storageError || h.indexError != nil || err != nil, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": memberCount, "membershipState": membershipState, "membershipObservedAt": membershipObserved, "passed": ok, "failed": bad, "unknown": unknown, "membersOmittedByQueryLimit": memberCount - len(names), "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
+	return Data{"version": 1, "storageError": h.storageError || h.indexError != nil || err != nil, "provider": provider, "target": target, "asOf": asOf, "freshSince": since, "classification": state, "memberCount": memberCount, "membershipState": membershipState, "membershipObservedAt": membershipObserved, "passed": ok, "failed": bad, "unknown": unknown, "membersOmittedByQueryLimit": memberCount - len(names), "controllerCoverage": coverage, "detailDroppedThrough": h.oldestDropped, "healthRetentionIncomplete": healthRetentionIncomplete, "evidenceIds": evidence, "interpretation": "A passive test endpoint result is not proof of provider-wide or AI-account availability; a connection chain is not an application response."}
 }
 func jsonUnmarshalStrings(v any, out *[]string) bool {
 	switch a := v.(type) {

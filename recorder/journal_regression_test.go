@@ -411,3 +411,44 @@ func TestCompactionCannotResurrectOlderRevisionInKeptFrame(t *testing.T) {
 		t.Fatalf("canonical retained frame failed: marker=%t oldID=%t", foundMarker, foundStale)
 	}
 }
+
+func TestDiagnosticRetentionCannotConfirmStaleDenominatorOrHealth(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "diagnostic-retention"}, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	base := time.Now().UTC()
+	at := func(s int) string { return timestamp(base.Add(time.Duration(s) * time.Second)) }
+	target := "https://fixture.invalid"
+	rows := []row{
+		h.event("summary", at(-100), at(-20), "retained-rollup", Data{"detailDroppedThrough": at(-60)}),
+		h.event("coverage", at(0), at(0), "coverage:providers", Data{"stream": "providers", "state": "ok"}),
+	}
+	for _, x := range []struct {
+		name               string
+		membership, health int
+	}{{"old-members", -80, -10}, {"old-health", -10, -80}, {"fresh-both", -10, -10}} {
+		rows = append(rows, h.event("provider", at(x.membership), at(x.membership), x.name, Data{"provider": x.name, "members": []string{"a"}}))
+		rows = append(rows, h.event("health", at(x.health), at(x.health), x.name, Data{"provider": x.name, "node": "a", "target": target, "success": true}))
+	}
+	if e = h.commit(rows, at(0)); e != nil {
+		t.Fatal(e)
+	}
+	h, e = openHistory(filepath.Dir(h.path), Backend{ID: "diagnostic-retention"}, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	for _, x := range []struct {
+		name, state, classification string
+		incomplete                  bool
+	}{
+		{"old-members", "retention_incomplete", "insufficient_membership_coverage", false},
+		{"old-health", "observed", "insufficient_retention_coverage", true},
+		{"fresh-both", "observed", "all_members_passed_this_target", false},
+	} {
+		r := h.diagnose(x.name, target, at(0), 300)
+		if r["membershipState"] != x.state || r["classification"] != x.classification || r["passed"] != 1 || r["healthRetentionIncomplete"] != x.incomplete || len(r["evidenceIds"].([]string)) != 1 {
+			t.Fatalf("%s: %+v", x.name, r)
+		}
+	}
+}
