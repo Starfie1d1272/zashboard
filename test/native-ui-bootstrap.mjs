@@ -83,18 +83,52 @@ const evaluateWhenReady = async (expression) => {
     return false // A navigation can invalidate the previous document in CDP.
   }
 }
-const routingReady = async (label) =>
+const routingReady = async (label) => {
+  let actual
+  const ready = await waitFor(
+    async () => {
+      try {
+        actual = await page.evaluate(`(() => {
+        const route = location.hash.split('?')[0];
+        return {
+          route: ['#/proxies', '#/settings', '#/setup', '#/overview', '#/'].includes(route) ? route : 'other',
+          proxies: location.hash === '#/proxies',
+          titleMatches: document.title.startsWith(${JSON.stringify(label + ' |')}),
+          mounted: !!document.querySelector('#app-content'),
+          documentReady: document.readyState,
+          nativeGrant: !!window.__fixtureGrant?.bindingId,
+          nativeSession: !!sessionStorage.getItem('zashboard/native-session'),
+          priorProfileSelected: localStorage.getItem('setup/active-uuid') === ${JSON.stringify(existingId)},
+        };
+      })()`)
+      } catch {
+        return false
+      }
+      return actual.proxies && actual.titleMatches && actual.mounted
+    },
+    { timeout: 15000 },
+  )
   assert.notEqual(
-    await waitFor(
-      () =>
-        evaluateWhenReady(
-          `location.hash === '#/proxies' && document.title.startsWith(${JSON.stringify(label + ' |')}) && !!document.querySelector('#app-content')`,
-        ),
-      { timeout: 15000 },
+    ready,
+    null,
+    `Expected dashboard profile did not open automatically: ${JSON.stringify(actual)}`,
+  )
+}
+const reloadAndWait = async (label) => {
+  const previous = await page.evaluate('window.__fixtureDocument')
+  assert.ok(previous, 'Reload probe has a document marker')
+  await page.reload()
+  assert.notEqual(
+    await waitFor(() =>
+      evaluateWhenReady(
+        `Boolean(window.__fixtureDocument) && window.__fixtureDocument !== ${JSON.stringify(previous)}`,
+      ),
     ),
     null,
-    'Expected dashboard profile did not open automatically',
+    'Reload must enter a fresh document',
   )
+  await routingReady(label)
+}
 const confirmAuth = async () =>
   assert.notEqual(
     await waitFor(() => evaluateWhenReady('window.__fixtureHasNativeAuth === true')),
@@ -478,7 +512,8 @@ try {
     null,
     'Recorder binding revoked in UI',
   )
-  await page.goto(origin + '/#/proxies')
+  await navigateHash(origin, '#/proxies')
+  await routingReady('fixture')
   const beforeRevokeReload = await page.evaluate('window.__fixtureDocument')
   await page.reload()
   assert.notEqual(
@@ -499,6 +534,7 @@ try {
   await assertRecorderSecretsAbsent(replacement)
   const originalPage = page
   page = await browser.newPage()
+  await watchAuth()
   await page.goto(new URL(url).origin + '/')
   await routingReady('Existing')
   const fresh = await readStored()
@@ -512,13 +548,15 @@ try {
     'Ordinary saved profile stopped persisting history',
   )
   assert.ok(!ordinaryRows.some((row) => row.backendId === initialGrant.bindingId))
-  await page.goto(origin + '/#/proxies')
-  await page.reload()
+  await navigateHash(origin, '#/proxies')
   await routingReady('Existing')
+  await reloadAndWait('Existing')
   await historyState(origin, false, true)
   console.log('PASS: ordinary browser history persists while native page-only history does not')
   await page.close()
   page = originalPage
+  await navigateHash(origin, '#/proxies')
+  await routingReady('fixture')
   await stop()
   console.log(
     'PASS: authorized native runtime, same-tab reload, no bearer in storage, ordinary profile unchanged',
@@ -527,8 +565,7 @@ try {
   // Reuse the same port with a different CLI profile; the former tab's handle
   // is invalid on the new server. It must not receive the new profile.
   const blocked = await start('other')
-  await page.reload()
-  await routingReady('Existing')
+  await reloadAndWait('Existing')
   const expired = await readStored()
   assertNoStoredCredential(expired)
   assert.equal(expired.session, null)
