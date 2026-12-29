@@ -49,8 +49,13 @@ func maintenanceError(op, id string, e *commandError) result {
 	return failed(op, id, e)
 }
 
+// A server or reverse proxy can fail after the mutation has taken effect.
+func maintenanceWriteUncertain(e *commandError) bool {
+	return e != nil && (e.state == "unknown" || e.HTTPStatus >= 500 && e.HTTPStatus <= 599)
+}
+
 func maintenanceMutationError(op, id string, e *commandError) result {
-	if e.state == "unknown" {
+	if maintenanceWriteUncertain(e) {
 		err := unknown(e.Code, "The Controller write could not be confirmed; it may have taken effect. Check the selected Controller before retrying.")
 		err.HTTPStatus = e.HTTPStatus
 		return failed(op, id, err)
@@ -241,14 +246,14 @@ func (a *application) coreCommand(ctx context.Context, args []string) result {
 	}
 	var ack maintenanceAck
 	e = c.request(ctx, http.MethodPost, []string{path}, query, nil, &ack)
-	if e != nil && e.state != "unknown" {
+	if e != nil && !maintenanceWriteUncertain(e) {
 		return maintenanceError(op, p.ID, e)
 	}
 	acknowledged := e == nil && ack.Status == "ok"
-	return coreReadback(ctx, c, p.ID, op, path, channel, before, acknowledged)
+	return coreReadback(ctx, c, p.ID, op, path, channel, before, acknowledged, e)
 }
 
-func coreReadback(ctx context.Context, c *controllerClient, id, op, path, channel string, before controllerVersion, acknowledged bool) result {
+func coreReadback(ctx context.Context, c *controllerClient, id, op, path, channel string, before controllerVersion, acknowledged bool, writeError *commandError) result {
 	ackState := "unknown"
 	if acknowledged {
 		ackState = "accepted"
@@ -257,6 +262,9 @@ func coreReadback(ctx context.Context, c *controllerClient, id, op, path, channe
 	data := map[string]any{"scope": "controller", "beforeVersion": before.Version, "acknowledged": acknowledged}
 	if channel != "" {
 		data["channel"] = channel
+	}
+	if writeError != nil && writeError.HTTPStatus != 0 {
+		data["writeHTTPStatus"] = writeError.HTTPStatus
 	}
 	var last controllerVersion
 	var ready, interrupted, versionReadable bool
@@ -323,7 +331,11 @@ func coreReadback(ctx context.Context, c *controllerClient, id, op, path, channe
 		}
 		return maintenanceAccepted(op, id, msg, data, ev...)
 	}
-	r := failed(op, id, unknown("core_outcome_unknown", "Could not verify the requested core change and a healthy Controller. The write was not replayed; check status before retrying."))
+	err := unknown("core_outcome_unknown", "Could not verify the requested core change and a healthy Controller. The write was not replayed; check status before retrying.")
+	if writeError != nil {
+		err.HTTPStatus = writeError.HTTPStatus
+	}
+	r := failed(op, id, err)
 	r.Data, r.Evidence = data, ev
 	return r
 }

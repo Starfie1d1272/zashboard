@@ -260,3 +260,83 @@ func TestMaintenanceAssetRoutesAndUnsupportedMode(t *testing.T) {
 		t.Fatalf("geo disabled or endpoint mismatch: %#v", r)
 	}
 }
+
+func TestMaintenance5xxAfterMutationIsUnknownWithoutReplay(t *testing.T) {
+	ctx := context.Background()
+	for _, tc := range []struct {
+		name string
+		run  func(*application) result
+	}{
+		{"patch configuration", func(a *application) result {
+			return a.configCommand(ctx, []string{"set", "mode", "direct"})
+		}},
+		{"reload configuration", func(a *application) result {
+			return a.configCommand(ctx, []string{"reload", "--current"})
+		}},
+		{"DNS cache", func(a *application) result {
+			return a.cacheCommand(ctx, []string{"flush", "dns"})
+		}},
+		{"Geo databases", func(a *application) result {
+			return a.geoCommand(ctx, []string{"update"})
+		}},
+		{"external UI", func(a *application) result {
+			return a.controllerUICommand(ctx, []string{"update"})
+		}},
+		{"Smart cache", func(a *application) result {
+			return a.smartMaintenanceCommand(ctx, []string{"cache", "flush", "--all"})
+		}},
+		{"Smart model", func(a *application) result {
+			return a.smartMaintenanceCommand(ctx, []string{"model", "update"})
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var applied atomic.Int32
+			a := maintenanceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+				if r.Method == "GET" && r.URL.Path == "/version" {
+					fmt.Fprint(w, `{"meta":true,"version":"alpha-smart-fixture"}`)
+					return
+				}
+				if !oneOf(r.Method, "PATCH", "PUT", "POST") {
+					t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+					w.WriteHeader(http.StatusBadRequest)
+					return
+				}
+				applied.Add(1)
+				w.WriteHeader(http.StatusInternalServerError)
+			})
+			r := tc.run(a)
+			if r.State != "unknown" || r.Error == nil || r.Error.HTTPStatus != http.StatusInternalServerError || applied.Load() != 1 {
+				t.Fatalf("mutation was not classified as uncertain or was replayed: %+v applied=%d", r, applied.Load())
+			}
+		})
+	}
+}
+
+func TestCore5xxAfterUpgradeStillVerifiesNewVersion(t *testing.T) {
+	var writes atomic.Int32
+	a := maintenanceFixture(t, func(w http.ResponseWriter, r *http.Request) {
+		switch r.Method + " " + r.URL.Path {
+		case "POST /upgrade":
+			writes.Add(1)
+			w.WriteHeader(http.StatusBadGateway)
+		case "GET /version":
+			version := "v1.19.36"
+			if writes.Load() != 0 {
+				version = "v1.19.37"
+			}
+			fmt.Fprintf(w, `{"meta":true,"version":%q}`, version)
+		case "GET /configs":
+			fmt.Fprint(w, `{"mode":"rule"}`)
+		default:
+			t.Errorf("unexpected request: %s %s", r.Method, r.URL.Path)
+		}
+	})
+	r := a.coreCommand(context.Background(), []string{"upgrade", "--ownership", "standalone", "--scope", "controller", "--channel", "release"})
+	if r.State != "verified" || writes.Load() != 1 {
+		t.Fatalf("independent new version readback was not checked after ambiguous write: %+v writes=%d", r, writes.Load())
+	}
+	data := r.Data.(map[string]any)
+	if data["acknowledged"] != false || data["writeHTTPStatus"] != http.StatusBadGateway || data["afterVersion"] != "v1.19.37" {
+		t.Fatalf("ambiguous write evidence lost: %+v", data)
+	}
+}
