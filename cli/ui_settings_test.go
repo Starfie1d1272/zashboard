@@ -118,7 +118,7 @@ func TestDashboardSettingsRejectsUnsafeAndUnconfirmed(t *testing.T) {
 
 func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *testing.T) {
 	ctx := context.Background()
-	stored := `{"config/language":"zh-CN","config/custom-css":"opaque-css","config/group-test-urls":"[{\"name\":\"private-group\",\"url\":\"https://private.example/test\"}]","config/import-settings-url":"./dashboard-local.json","config/future-number":3.25,"config/future-enabled":false,"config/speedtest-url":"https://private.example/check","config/auto-import-settings":"true"}`
+	stored := `{"config/language":"zh-CN","config/custom-css":"opaque-css","config/group-test-urls":"[{\"name\":\"private-group\",\"url\":\"https://private.example/test\"}]","config/import-settings-url":"./dashboard-local.json","config/future-number":3.25,"config/future-enabled":false,"config/speedtest-url":"http://127.0.0.1:8080/check","config/auto-import-settings":"true"}`
 	expectedOpaque := []string{"opaque-css", "private-group", "private.example", "dashboard-local.json", "future-number"}
 	var initial map[string]json.RawMessage
 	if err := json.Unmarshal([]byte(stored), &initial); err != nil {
@@ -159,7 +159,7 @@ func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *tes
 	})
 	r := a.uiCommand(ctx, []string{"settings", "get"})
 	view := r.Data.(dashboardSettingsView)
-	if r.State != "verified" || view.Omitted != 7 || view.MergeBlocked != 0 || len(view.Settings) != 1 {
+	if r.State != "verified" || view.Omitted != 6 || view.MergeBlocked != 0 || len(view.Settings) != 2 || view.Settings["config/speedtest-url"] != "http://127.0.0.1:8080/check" {
 		t.Fatalf("ordinary GUI settings incorrectly blocked")
 	}
 	assertPrivate := func(r result) {
@@ -172,7 +172,7 @@ func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *tes
 		}
 	}
 	assertPrivate(r)
-	a.in = strings.NewReader(`{"config/language":"en-US","config/speedtest-url":"https://speed.example.org/generate_204"}`)
+	a.in = strings.NewReader(`{"config/language":"en-US","config/speedtest-url":"http://test.lan:8080/generate_204"}`)
 	r = a.uiCommand(ctx, []string{"settings", "put"})
 	if r.State != "verified" || writes != 1 {
 		t.Fatalf("opaque merge failed: %+v", r.Error)
@@ -180,6 +180,9 @@ func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *tes
 	assertPrivate(r)
 	r = a.uiCommand(ctx, []string{"settings", "get"})
 	assertPrivate(r)
+	if r.Data.(dashboardSettingsView).Settings["config/speedtest-url"] != "http://test.lan:8080/generate_204" {
+		t.Fatal("LAN test endpoint was not returned")
+	}
 	f := filepath.Join(t.TempDir(), "export.json")
 	r = a.uiCommand(ctx, []string{"settings", "export", f})
 	if r.State != "verified" {
@@ -189,15 +192,16 @@ func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *tes
 	if err != nil {
 		t.Fatal(err)
 	}
-	if strings.Contains(string(data), "speed.example.org") {
-		t.Fatal("custom endpoint exported")
+	var exported map[string]string
+	if json.Unmarshal(data, &exported) != nil || exported["config/speedtest-url"] != "http://test.lan:8080/generate_204" {
+		t.Fatal("safe LAN endpoint not exported")
 	}
 	for _, marker := range expectedOpaque {
 		if strings.Contains(string(data), marker) {
 			t.Fatal("opaque data exported")
 		}
 	}
-	for _, value := range []string{"https://user:pass@example.org/check", "http://127.0.0.1/check", "https://foo.local/check", "https://example.org/check?token=private", "https://example.org/check#secret"} {
+	for _, value := range []string{"https://user:pass@example.org/check", "file:///private", "http://:8080/check", "https://example.org/check?token=private", "https://example.org/check#secret"} {
 		raw, _ := json.Marshal(map[string]string{"config/speedtest-url": value})
 		a.in = strings.NewReader(string(raw))
 		if r := a.uiCommand(ctx, []string{"settings", "put"}); r.State != "failed" || writes != 1 {
@@ -209,5 +213,22 @@ func TestDashboardSettingsPreservesOpaqueGUIValuesAndVerifiesFullReadback(t *tes
 	r = a.uiCommand(ctx, []string{"settings", "put"})
 	if r.State != "unknown" || r.Error.Code != "settings_write_unconfirmed" || writes != 2 {
 		t.Fatalf("opaque readback mismatch accepted: %+v", r.Error)
+	}
+}
+
+func TestDashboardSettingsTestURLProjectionAndInputScope(t *testing.T) {
+	for _, value := range []string{"http://localhost:8080/check", "http://192.168.1.5/generate_204", "http://[::1]:8080/check", "https://test.lan/check", "https://example.org/generate_204"} {
+		raw, _ := json.Marshal(map[string]string{"config/speedtest-url": value})
+		view, err := parseDashboardSettings(raw, "")
+		if err != nil || view.Omitted != 0 || view.Settings["config/speedtest-url"] != value {
+			t.Errorf("safe configured endpoint not round-trippable: %s", value)
+		}
+	}
+	for _, value := range []string{"https://user:pass@example.org/check", "https://example.org/check?mode=fast", "https://example.org/check#part", "ftp://example.org/check", "http://:8080/check"} {
+		raw, _ := json.Marshal(map[string]string{"config/speedtest-url": value})
+		view, err := parseDashboardSettings(raw, "")
+		if err != nil || view.Omitted != 1 || len(view.Settings) != 0 {
+			t.Errorf("unsafe endpoint exposed: %s", value)
+		}
 	}
 }

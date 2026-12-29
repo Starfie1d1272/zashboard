@@ -8,7 +8,6 @@ import (
 	"io"
 	"maps"
 	"net/http"
-	"net/netip"
 	"net/url"
 	"os"
 	"strconv"
@@ -28,7 +27,7 @@ const dashboardSettingsLimit = 1 << 20
 
 // These are the portable, value-constrained settings of src/store/settings.ts,
 // src/store/connections.ts, src/store/logs.ts and src/constant/index.ts.
-// Portable reads deliberately omit custom URLs/CSS, private labels, raw regexes
+// Portable reads deliberately omit arbitrary URLs/CSS, private labels, raw regexes
 // and runtime/cache/setup fields. Opaque, ordinary GUI config scalars may be
 // preserved internally on the same Controller, never exported.
 var dashboardBoolKeys = strings.Fields(`
@@ -132,7 +131,7 @@ func dashboardValueOK(key, value string) bool {
 	}
 	switch name {
 	case "speedtest-url":
-		return oneOf(value, "https://www.gstatic.com/generate_204", "https://ipv6.google.com/generate_204")
+		return dashboardTestURLOK(value)
 	case "auto-import-settings":
 		return value == "false"
 	case "connection-table-columns":
@@ -173,7 +172,8 @@ func dashboardValueOK(key, value string) bool {
 }
 
 // An explicit test endpoint is a GUI preference, not a Controller address.
-// Never fetch it here, nor export custom URLs that may contain private context.
+// It is stored only, never fetched. A LAN/local endpoint is equally valid;
+// exclude URL credentials, query, fragment and non-HTTP(S) schemes.
 func dashboardTestURLOK(value string) bool {
 	u, err := url.Parse(value)
 	if err != nil || !oneOf(u.Scheme, "http", "https") || u.Opaque != "" ||
@@ -181,20 +181,8 @@ func dashboardTestURLOK(value string) bool {
 		u.Fragment != "" || strings.Contains(value, "#") {
 		return false
 	}
-	host := strings.ToLower(strings.TrimSuffix(u.Hostname(), "."))
-	if ip, err := netip.ParseAddr(host); err == nil {
-		ip = ip.Unmap()
-		return ip.IsGlobalUnicast() && !ip.IsPrivate() && !ip.IsLoopback() && !ip.IsLinkLocalUnicast()
-	}
-	if !strings.Contains(host, ".") || strings.ContainsAny(host, " %\\") {
-		return false
-	}
-	for _, suffix := range []string{".local", ".localhost", ".internal", ".lan", ".home", ".test", ".invalid"} {
-		if strings.HasSuffix(host, suffix) {
-			return false
-		}
-	}
-	return true
+	host := u.Hostname()
+	return host != "" && !strings.ContainsAny(host, " \t\r\n\\")
 }
 
 // A normal GUI setting may be opaque to this executable, but a credential,
@@ -263,7 +251,7 @@ func dashboardScalar(raw json.RawMessage) (string, bool) {
 // Parse the exact GUI config shape including duplicate-key rejection. Keep raw
 // scalar values, including original JSON types, solely for preserving the same
 // Controller's existing object. A view never carries these values.
-func parseDashboardSettings(raw []byte, token string, explicitInput bool) (dashboardSettingsSnapshot, error) {
+func parseDashboardSettings(raw []byte, token string) (dashboardSettingsSnapshot, error) {
 	view := dashboardSettingsSnapshot{
 		dashboardSettingsView: dashboardSettingsView{Settings: map[string]string{}},
 		raw:                   map[string]json.RawMessage{},
@@ -297,8 +285,7 @@ func parseDashboardSettings(raw []byte, token string, explicitInput bool) (dashb
 			view.MergeBlocked++
 			continue
 		}
-		if !dashboardValueOK(key, value) &&
-			!(explicitInput && key == "config/speedtest-url" && dashboardTestURLOK(value)) {
+		if !dashboardValueOK(key, value) {
 			view.Omitted++
 			continue
 		}
@@ -318,7 +305,7 @@ func readDashboardSettings(c *controllerClient, ctx context.Context) (dashboardS
 	if e := c.request(ctx, http.MethodGet, []string{"storage", "zashboard"}, nil, nil, &raw); e != nil {
 		return dashboardSettingsSnapshot{}, e
 	}
-	view, err := parseDashboardSettings(raw, c.token, false)
+	view, err := parseDashboardSettings(raw, c.token)
 	if err != nil {
 		return view, unknown("invalid_settings_response", "Controller shared settings are not a valid bounded UTF-8 JSON object or null")
 	}
@@ -399,7 +386,7 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 			return failed(op, "", e)
 		}
 		var err error
-		input, err = parseDashboardSettings(raw, "", true)
+		input, err = parseDashboardSettings(raw, "")
 		if err != nil || !input.Present || len(input.Settings) == 0 || input.Omitted != 0 {
 			return failed(op, "", failure("invalid_settings_input", "Provide a nonempty object containing only recognized, constrained portable dashboard preferences; no unknown or unsafe fields are written"))
 		}
