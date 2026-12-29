@@ -23,7 +23,7 @@ zashboard history service status|start|stop|uninstall
 
 Install/update uses the existing verified per-user Recorder installer, its canonical service name, config and journal. An explicit Controller is required for a new binding. Update preserves configuration and does not start a second service. Uninstall unregisters the owned service and retains history. No proxy settings are changed.`
 
-func (a *application) historyInstall(_ context.Context, args []string) result {
+func (a *application) historyInstall(ctx context.Context, args []string) result {
 	op := "history service " + args[0]
 	update := args[0] == "update"
 	if runtime.GOOS != "linux" && runtime.GOOS != "darwin" && runtime.GOOS != "windows" {
@@ -68,6 +68,22 @@ func (a *application) historyInstall(_ context.Context, args []string) result {
 		}
 	} else if options["id"] || options["secret-env"] || *connections {
 		return invalid(op, "Binding options require --controller or an explicit --profile")
+	}
+	// The lifecycle verifier knows the exact existing installer-owned supervisor
+	// identity, including effective commands and drop-ins. Fail before staging
+	// if an existing service cannot be verified; never take over a foreign one.
+	local := *a
+	local.profileID = ""
+	observed := local.recorderServiceCommand(ctx, []string{"status"})
+	if observed.Error != nil {
+		return failed(op, "", observed.Error)
+	}
+	service, ok := observed.Data.(recorderServiceState)
+	if !ok || (service.Installed && !service.Owned) {
+		return failed(op, "", failure("service_ownership", "Existing Recorder service could not be verified"))
+	}
+	if update && !service.Installed {
+		return failed(op, "", serviceMissing())
 	}
 	// The staged candidate is exactly the invoking binary, addressed under the
 	// established compatibility filename expected by the current installers.
