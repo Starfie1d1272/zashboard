@@ -4,7 +4,18 @@
       v-if="status !== 'ready' && !overview"
       class="flex flex-wrap items-center justify-between gap-2"
     >
-      <span class="text-sm font-medium">
+      <span
+        class="flex items-center gap-1.5 text-sm font-medium"
+        :class="error ? 'text-error' : 'text-base-content/75'"
+        :role="error ? 'alert' : 'status'"
+      >
+        <component
+          :is="
+            error ? ExclamationCircleIcon : status === 'update' ? ArrowPathIcon : MinusCircleIcon
+          "
+          class="size-4"
+          aria-hidden="true"
+        />
         {{ $t(statusLabel) }}
       </span>
       <button
@@ -21,25 +32,13 @@
         class="btn btn-xs"
         type="button"
         :disabled="!activeBackend || recorderBindingsLoading"
+        :title="$t('runtimeIntro')"
+        :aria-description="$t('runtimeIntro')"
         @click="showPair = true"
       >
         {{ $t('runtimeEnable') }}
       </button>
     </div>
-
-    <p
-      v-if="error && !overview"
-      class="text-error text-xs"
-      role="alert"
-    >
-      {{ $t(errorLabel) }}
-    </p>
-    <p
-      v-if="!connection && !showPair"
-      class="text-base-content/65 text-xs"
-    >
-      {{ $t('runtimeIntro') }}
-    </p>
 
     <form
       v-if="showPair"
@@ -138,6 +137,7 @@ import {
   runtimeHistoryInstallUrl,
 } from '@/assembly/runtime-history-recorder'
 import { scheduleRecorderReceipts } from '@/store/proxy-operation-history'
+import { ArrowPathIcon, ExclamationCircleIcon, MinusCircleIcon } from '@heroicons/vue/24/outline'
 import { activeBackend, activeBackendHistoryBinding } from '@/store/setup'
 import { computed, onUnmounted, ref, watch } from 'vue'
 import RuntimeOverview from './RuntimeOverview.vue'
@@ -163,6 +163,7 @@ const requiresPairing = computed(
 const statusLabel = computed(() => {
   if (status.value === 'update') return 'runtimeOverviewUpdate'
   if (status.value === 'ready') return 'runtimeRecorderConnected'
+  if (error.value) return errorLabel.value
   if (status.value === 'unavailable') return 'runtimeRecorderUnavailable'
   if (recorderBindingsError.value) return 'runtimeRecorderStorageError'
   if (busy.value || recorderBindingsLoading.value || connection.value)
