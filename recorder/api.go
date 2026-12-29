@@ -116,7 +116,14 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "unsupported_filter")
 				return
 			}
-			reply(w, 200, h.overview(time.Now().UTC(), s.c.Interval))
+			v, e := h.overview(r.Context(), time.Now().UTC(), s.c.Interval)
+			if e != nil {
+				if r.Context().Err() == nil {
+					fail(w, 503, "overview_busy")
+				}
+				return
+			}
+			reply(w, 200, v)
 			return
 		}
 		if p[3] == "diagnostics" {

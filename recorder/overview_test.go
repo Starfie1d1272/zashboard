@@ -1,7 +1,9 @@
 package main
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http/httptest"
 	"os"
@@ -12,6 +14,14 @@ import (
 	"time"
 )
 
+func mustOverview(t *testing.T, h *history, end time.Time) Data {
+	t.Helper()
+	d, e := h.overview(context.Background(), end, 30)
+	if e != nil {
+		t.Fatal(e)
+	}
+	return d
+}
 func TestOverviewRealProbeWindows(t *testing.T) {
 	end := time.Now().UTC().Truncate(time.Second)
 	at := func(minutes int) string { return timestamp(end.Add(time.Duration(minutes) * time.Minute)) }
@@ -53,7 +63,7 @@ func TestOverviewRealProbeWindows(t *testing.T) {
 	if e = h.commit(rows, at(0)); e != nil {
 		t.Fatal(e)
 	}
-	out := h.overview(end, 30)
+	out := mustOverview(t, h, end)
 	trend := out["trend"].([]overviewPoint)
 	if len(trend) != 288 {
 		t.Fatal(len(trend))
@@ -71,7 +81,7 @@ func TestOverviewRealProbeWindows(t *testing.T) {
 		t.Fatal(got)
 	}
 	// No stale results when we have not observed any current samples.
-	later := h.overview(end.Add(10*time.Minute), 30)
+	later := mustOverview(t, h, end.Add(10*time.Minute))
 	if v := later["current"].(overviewPoint); v.Total != 0 {
 		t.Fatal(v)
 	}
@@ -79,11 +89,11 @@ func TestOverviewRealProbeWindows(t *testing.T) {
 		t.Fatal(later["coverage"])
 	}
 	h.oldestDropped = at(-1)
-	if v := h.overview(end, 30)["current"].(overviewPoint); !v.Incomplete {
+	if v := mustOverview(t, h, end)["current"].(overviewPoint); !v.Incomplete {
 		t.Fatal("lost retention detail not exposed")
 	}
 	h.storageError = true
-	if got := h.overview(end, 30)["coverage"].(Data)["recording"]; got != "storage_error" {
+	if got := mustOverview(t, h, end)["coverage"].(Data)["recording"]; got != "storage_error" {
 		t.Fatal(got)
 	}
 }
@@ -103,7 +113,7 @@ func TestOverviewBoundedCardinality(t *testing.T) {
 	if e = h.commit(rows, ts); e != nil {
 		t.Fatal(e)
 	}
-	got := h.overview(end, 30)["current"].(overviewPoint)
+	got := mustOverview(t, h, end)["current"].(overviewPoint)
 	if got.Total != 8192 || got.Passed != 8192 || !got.Incomplete {
 		t.Fatalf("unmarked cardinality loss: %+v", got)
 	}
@@ -122,9 +132,104 @@ func TestOverviewExactTimeConflictIsIncomplete(t *testing.T) {
 	if e = h.commit(rows, ts); e != nil {
 		t.Fatal(e)
 	}
-	got := h.overview(end, 30)["current"].(overviewPoint)
+	got := mustOverview(t, h, end)["current"].(overviewPoint)
 	if got.Total != 1 || !got.Incomplete {
 		t.Fatalf("time conflict is not complete evidence: %+v", got)
+	}
+}
+
+func TestOverviewDurableLossIsPartialNotAllPassed(t *testing.T) {
+	end := time.Now().UTC().Truncate(time.Second)
+	ts := timestamp(end)
+	for _, kind := range []string{"journal", "health-retention"} {
+		t.Run(kind, func(t *testing.T) {
+			h, e := openHistory(t.TempDir(), Backend{ID: "loss-overview"}, 65536)
+			if e != nil {
+				t.Fatal(e)
+			}
+			rows := []row{h.event("health", ts, ts, "kept", Data{"node": "n", "success": true, "delayMs": 100})}
+			for _, name := range overviewStreams {
+				rows = append(rows, h.event("coverage", ts, ts, "coverage:"+name, Data{"stream": name, "state": "ok"}))
+			}
+			if kind == "journal" {
+				// The actual commit path creates a durable record_size_limit marker.
+				rows = append(rows, h.event("health", ts, ts, "too-large", Data{"node": strings.Repeat("n", 30000), "success": false, "delayMs": 0}))
+			} else {
+				rows = append(rows, h.event("coverage", ts, ts, "coverage:health-retention", Data{"stream": "health-retention", "state": "partial", "reason": "archived_series_replay_uncertain"}))
+			}
+			if e = h.commit(rows, ts); e != nil {
+				t.Fatal(e)
+			}
+			h, e = openHistory(filepath.Dir(h.path), Backend{ID: "loss-overview"}, 65536)
+			if e != nil {
+				t.Fatal(e)
+			}
+			h.pollAt = ts
+			got := mustOverview(t, h, end)
+			p := got["current"].(overviewPoint)
+			c := got["coverage"].(Data)
+			if p.Total != 1 || p.Passed != 1 || !p.Incomplete || c["recording"] != "partial" || c["storageError"] != false {
+				t.Fatalf("lost evidence marked complete: %+v %+v", p, c)
+			}
+		})
+	}
+}
+func TestOverviewQueryBudgetAndCancelledLock(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "budget-overview"}, 8<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	end := time.Now().UTC().Truncate(time.Second)
+	ts := timestamp(end)
+	if e = h.commit([]row{h.event("health", ts, ts, "n", Data{"node": "n", "success": true, "delayMs": 100})}, ts); e != nil {
+		t.Fatal(e)
+	}
+	h.Lock()
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Millisecond)
+	started := time.Now()
+	_, e = h.overview(ctx, end, 30)
+	cancel()
+	h.Unlock()
+	if !errors.Is(e, context.DeadlineExceeded) || time.Since(started) > 250*time.Millisecond {
+		t.Fatalf("unbounded lock wait %v", e)
+	}
+	got, e := h.overviewWithBudget(context.Background(), end, 30, 1, 1)
+	if e != nil {
+		t.Fatal(e)
+	}
+	c := got["coverage"].(Data)
+	if !got["current"].(overviewPoint).Incomplete || c["queryLimited"] != true || c["storageError"] != false {
+		t.Fatalf("query limit misrepresented: %+v", c)
+	}
+	if !h.TryLock() {
+		t.Fatal("overview held writer lock after limit")
+	}
+	h.Unlock()
+	if got := mustOverview(t, h, end)["current"].(overviewPoint); got.Total != 1 || got.Passed != 1 || got.Incomplete {
+		t.Fatal("query limit poisoned journal", got)
+	}
+}
+
+func TestOverviewCanonicalWalkCancelsDuringFrame(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "cancel-frame"}, 8<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ts := now()
+	var rows []row
+	for i := 0; i < 100; i++ {
+		n := fmt.Sprint(i)
+		rows = append(rows, h.event("health", ts, ts, n, Data{"node": n, "success": true, "delayMs": 100}))
+	}
+	if e = h.commit(rows, ts); e != nil {
+		t.Fatal(e)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	count := 0
+	e = h.walkCanonicalBounded(h.frames, func(row) error { count++; cancel(); return nil }, &journalScanBudget{ctx: ctx, frames: 100, bytes: 1 << 20}, kindBit("health"))
+	if !errors.Is(e, context.Canceled) || count != 1 {
+		t.Fatalf("did not stop during frame: count=%d error=%v", count, e)
 	}
 }
 
@@ -205,7 +310,7 @@ func TestLocalOverviewBenchmark(t *testing.T) {
 	}
 	runtime.GC()
 	started := time.Now()
-	v := h.overview(end, 30)
+	v := mustOverview(t, h, end)
 	elapsed := time.Since(started)
 	result, e := json.Marshal(v)
 	if e != nil || len(result) > 60000 {
@@ -225,5 +330,5 @@ func TestLocalOverviewBenchmark(t *testing.T) {
 			rss = append(rss, line)
 		}
 	}
-	t.Logf("rows=%d activeBytes=%d distinctWindowObservations=%d responseBytes=%d latency=%s heapAfterGC=%d %v", h.rowCount, h.size, observed, len(result), elapsed, ms.HeapAlloc, rss)
+	t.Logf("rows=%d activeBytes=%d distinctWindowObservations=%d responseBytes=%d queryLimited=%v latency=%s heapAfterGC=%d %v", h.rowCount, h.size, observed, len(result), v["coverage"].(Data)["queryLimited"], elapsed, ms.HeapAlloc, rss)
 }

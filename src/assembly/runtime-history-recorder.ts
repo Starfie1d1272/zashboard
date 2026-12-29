@@ -310,6 +310,7 @@ const request = async (
   path: string,
   token?: string,
   body?: object,
+  signal?: AbortSignal,
 ) => {
   try {
     const response = await fetch(baseUrl + '/v1/backends/' + encodeURIComponent(id) + path, {
@@ -319,7 +320,7 @@ const request = async (
         ...(body ? { 'Content-Type': 'application/json' } : {}),
       },
       body: body ? JSON.stringify(body) : undefined,
-      signal: AbortSignal.timeout(8000),
+      signal: signal ? AbortSignal.any([signal, AbortSignal.timeout(8000)]) : AbortSignal.timeout(8000),
       credentials: 'omit',
       redirect: 'error',
       cache: 'no-store',
@@ -546,9 +547,9 @@ const validPoint = (value: unknown): value is OverviewPoint => {
     (v.incomplete === undefined || typeof v.incomplete === 'boolean'),
   )
 }
-export const readRecorderOverview = async (binding: SavedRecorder) => {
+export const readRecorderOverview = async (binding: SavedRecorder, signal?: AbortSignal) => {
   ensureMatchingController(binding, activeControllerUrl.value)
-  const response = await request(binding.baseUrl, binding.backendId, '/overview', binding.readToken)
+  const response = await request(binding.baseUrl, binding.backendId, '/overview', binding.readToken, undefined, signal)
   const result = record(await response.json())
   const coverage = record(result?.coverage)
   const streams = record(coverage?.streams)

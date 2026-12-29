@@ -129,10 +129,13 @@ const scenario = async (mode) => {
           overview: mode !== 'old-recorder',
         }),
       )
-    if (path.endsWith('/overview'))
+    if (path.endsWith('/overview')) {
+      overviewCalls++
+      if (failOverview) return res.writeHead(503).end('{}')
       return res.end(
         JSON.stringify(captureReal ? actualReplay[fixtureState] : fixtureOverview(fixtureState)),
       )
+    }
     if (path.endsWith('/history')) {
       historyCalls++
       return res.writeHead(500).end('{}')
@@ -141,6 +144,8 @@ const scenario = async (mode) => {
   })
   let pairs = 0
   let historyCalls = 0
+  let overviewCalls = 0
+  let failOverview = false
   let fixtureState = 'stable'
   let captureReal = false
   let baseUrl
@@ -285,6 +290,10 @@ const scenario = async (mode) => {
         captureReal = true
         await page.evaluate("localStorage.setItem('config/language','zh-CN')")
         await page.reload()
+        await wait(
+          () => page.evaluate('Boolean(document.querySelector(\'button[title="运行历史"]\'))'),
+          'Chinese locale loaded',
+        )
         await openHistory(page, app.url)
       }
       for (const [state, expected] of [
@@ -322,6 +331,28 @@ const scenario = async (mode) => {
           )
           throw error
         })
+        if (state !== 'gap') {
+          const label = captureReal
+            ? {
+                stable: '成功探测比例基本持平',
+                abnormal: '较前 5 分钟下降',
+                recovered: '较前 5 分钟回升',
+              }[state]
+            : { stable: 'Probe pass ratio similar', abnormal: 'Down', recovered: 'Up' }[state]
+          await wait(
+            () =>
+              page.evaluate(
+                `document.querySelector('[role=dialog].modal-open')?.innerText.includes(${JSON.stringify(label)})`,
+              ),
+            state + ' same-denominator observed comparison',
+          ).catch(async (error) => {
+            console.log(
+              'Comparison visible:',
+              await page.evaluate("document.querySelector('[role=dialog].modal-open')?.innerText"),
+            )
+            throw error
+          })
+        }
         assert.equal(
           await page.evaluate(
             "document.querySelector('[role=dialog].modal-open details, [role=dialog].modal-open select, [role=dialog].modal-open ul') !== null",
@@ -347,6 +378,72 @@ const scenario = async (mode) => {
             Buffer.from(image.data, 'base64'),
           )
         }
+      }
+      if (!captureReal) {
+        await page.evaluate(
+          "document.querySelector('[role=dialog].modal-open button[aria-label=close]').click()",
+        )
+        await wait(
+          () => page.evaluate("!document.querySelector('[role=dialog].modal-open')"),
+          'closed before refresh fixture',
+        )
+        await page.evaluate(`(() => {
+          const realNow=Date.now.bind(Date), realSet=window.setInterval.bind(window)
+          window.__overviewClockOffset=0
+          window.__overviewVisible='visible'
+          Date.now=()=>realNow()+window.__overviewClockOffset
+          window.setInterval=(cb,ms,...args)=>realSet(cb,ms===120000?30:ms,...args)
+          Object.defineProperty(document,'visibilityState',{configurable:true,get:()=>window.__overviewVisible})
+        })()`)
+        fixtureState = 'stable'
+        await page.evaluate('document.querySelector(\'button[title="Runtime history"]\').click()')
+        await wait(
+          () =>
+            page.evaluate(
+              "document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()==='33'",
+            ),
+          'refresh initial overview',
+        )
+        const first = overviewCalls
+        failOverview = true
+        await page.evaluate('window.__overviewClockOffset+=121000')
+        await wait(() => text(page, 'Not updated'), 'refresh failure is visibly stale')
+        assert.equal(
+          await page.evaluate(
+            "document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()",
+          ),
+          '33',
+          'retain last actual sample while stale',
+        )
+        assert.equal(overviewCalls, first + 1, 'one refresh only')
+        await page.evaluate(
+          "window.__overviewVisible='hidden';document.dispatchEvent(new Event('visibilitychange'));window.__overviewClockOffset+=121000",
+        )
+        await new Promise((resolve) => setTimeout(resolve, 180))
+        assert.equal(overviewCalls, first + 1, 'hidden page does not refresh')
+        failOverview = false
+        fixtureState = 'recovered'
+        await page.evaluate(
+          "window.__overviewVisible='visible';document.dispatchEvent(new Event('visibilitychange'))",
+        )
+        await wait(
+          () =>
+            page.evaluate(
+              "document.querySelector('[role=dialog].modal-open .text-4xl')?.textContent.trim()==='31'",
+            ),
+          'visible page updates',
+        )
+        assert.equal(overviewCalls, first + 2, 'only one resumed request')
+        await page.evaluate(
+          "document.querySelector('[role=dialog].modal-open button[aria-label=close]').click()",
+        )
+        await wait(
+          () => page.evaluate("!document.querySelector('[role=dialog].modal-open')"),
+          'overview closed',
+        )
+        await page.evaluate('window.__overviewClockOffset+=121000')
+        await new Promise((resolve) => setTimeout(resolve, 180))
+        assert.equal(overviewCalls, first + 2, 'closed overview does not refresh')
       }
       if (captureReal && process.env.ZASHBOARD_OVERVIEW_SCREENSHOTS) {
         fixtureState = 'stable'

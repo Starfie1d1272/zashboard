@@ -19,7 +19,11 @@
           class="mt-1 text-xs font-medium"
           :class="probeTone"
         >
-          {{ $t('runtimeOverviewProbe.' + probeState) }}
+          {{
+            $t('runtimeOverviewProbe.' + probeState, {
+              delta: Math.abs(changePercent ?? 0).toFixed(1),
+            })
+          }}
         </p>
         <p
           v-if="overview.current.incomplete"
@@ -28,10 +32,18 @@
           {{ $t('runtimeOverviewIncomplete') }}
         </p>
       </div>
-      <span class="text-base-content/60 flex shrink-0 items-center gap-1.5 text-xs">
-        <span class="bg-success h-2 w-2 rounded-full" />
-        {{ $t('runtimeRecorderConnected') }}
-      </span>
+      <div class="text-base-content/60 shrink-0 text-right text-xs">
+        <span class="flex items-center justify-end gap-1.5">
+          <span
+            class="h-2 w-2 rounded-full"
+            :class="stale ? 'bg-base-content/30' : 'bg-success'"
+          />
+          {{ $t(stale ? 'runtimeOverviewStale' : 'runtimeRecorderConnected') }}
+        </span>
+        <p class="mt-1 tabular-nums">
+          {{ $t('runtimeOverviewUpdated', { time: formatTime(overview.asOf) }) }}
+        </p>
+      </div>
     </div>
     <div class="space-y-2">
       <div class="flex items-center justify-between gap-2">
@@ -97,7 +109,7 @@
           class="mt-1 text-lg font-medium tabular-nums"
           :class="controllerTone"
         >
-          {{ controllerKnown ? controllerOK + '/4' : '—' }}
+          {{ controllerKnown && !stale ? controllerOK + '/4' : '—' }}
         </p>
         <div
           class="mt-1 flex gap-1.5"
@@ -107,11 +119,16 @@
             v-for="name in streams"
             :key="name"
             class="h-1.5 w-4 rounded-full"
-            :class="coverageTone(overview.coverage.streams[name]?.state)"
+            :class="
+              stale ? 'bg-base-content/20' : coverageTone(overview.coverage.streams[name]?.state)
+            "
             :title="
               $t('runtimeOverviewStream.' + name) +
               ' · ' +
-              $t('runtimeStream.' + (overview.coverage.streams[name]?.state ?? 'unknown'))
+              $t(
+                'runtimeStream.' +
+                  (stale ? 'unknown' : (overview.coverage.streams[name]?.state ?? 'unknown')),
+              )
             "
           />
         </div>
@@ -133,7 +150,13 @@
           class="mt-1 text-sm font-medium"
           :class="recordingTone"
         >
-          {{ $t('runtimeOverviewState.' + overview.coverage.recording) }}
+          {{
+            $t(
+              stale
+                ? 'runtimeOverviewStale'
+                : 'runtimeOverviewState.' + overview.coverage.recording,
+            )
+          }}
         </p>
         <p
           v-if="overview.coverage.lastPollAt"
@@ -148,22 +171,44 @@
 <script setup lang="ts">
 import type { RecorderOverview } from '@/assembly/runtime-history-recorder'
 import { computed } from 'vue'
-const props = defineProps<{ overview: RecorderOverview }>()
+const props = defineProps<{ overview: RecorderOverview; stale?: boolean }>()
 const streams = ['version', 'proxies', 'providers', 'connections'] as const
+// Compare observed proportions, never claim that identical node identities
+// recovered. Both adjacent windows must have complete equal-size evidence.
+const changePercent = computed(() => {
+  const current = props.overview.current
+  const previous = props.overview.trend.at(-2)
+  if (
+    !previous ||
+    !current.total ||
+    current.incomplete ||
+    previous.incomplete ||
+    current.total !== previous.total
+  )
+    return undefined
+  return ((current.passed - previous.passed) / current.total) * 100
+})
 const probeState = computed(() => {
   const { total, passed } = props.overview.current
-  return !total ? 'unknown' : passed === total ? 'passed' : !passed ? 'failed' : 'mixed'
+  const change = changePercent.value
+  if (!total) return 'unknown'
+  if (change !== undefined && change >= 5) return 'rising'
+  if (change !== undefined && change <= -5) return 'falling'
+  if (passed === total) return 'passed'
+  if (!passed) return 'failed'
+  if (change !== undefined) return 'steady'
+  return 'mixed'
 })
 const probeTone = computed(() =>
-  props.overview.current.incomplete
+  props.stale || props.overview.current.incomplete
     ? 'text-base-content/60'
-    : probeState.value === 'passed'
+    : ['passed', 'rising'].includes(probeState.value)
       ? 'text-success'
-      : probeState.value === 'failed'
+      : ['failed', 'falling'].includes(probeState.value)
         ? 'text-error'
         : probeState.value === 'mixed'
           ? 'text-warning'
-          : 'text-base-content/60',
+          : 'text-base-content/65',
 )
 const controllerOK = computed(
   () => streams.filter((name) => props.overview.coverage.streams[name]?.state === 'ok').length,
@@ -176,18 +221,22 @@ const controllerKnown = computed(() =>
   ),
 )
 const controllerTone = computed(() =>
-  controllerOK.value === 4
-    ? 'text-success'
-    : streams.some((name) => props.overview.coverage.streams[name]?.state === 'error')
-      ? 'text-error'
-      : 'text-base-content/70',
+  props.stale
+    ? 'text-base-content/60'
+    : controllerOK.value === 4
+      ? 'text-success'
+      : streams.some((name) => props.overview.coverage.streams[name]?.state === 'error')
+        ? 'text-error'
+        : 'text-base-content/70',
 )
 const recordingTone = computed(() =>
-  ['recording', 'recovered'].includes(props.overview.coverage.recording)
-    ? 'text-success'
-    : props.overview.coverage.recording === 'storage_error'
-      ? 'text-error'
-      : 'text-warning',
+  props.stale
+    ? 'text-base-content/60'
+    : ['recording', 'recovered'].includes(props.overview.coverage.recording)
+      ? 'text-success'
+      : props.overview.coverage.recording === 'storage_error'
+        ? 'text-error'
+        : 'text-warning',
 )
 const coverageTone = (state?: string) =>
   state === 'ok'

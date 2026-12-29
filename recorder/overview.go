@@ -2,7 +2,9 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
+	"errors"
 	"sort"
 	"time"
 )
@@ -27,9 +29,57 @@ type overviewProbe struct {
 	passed       bool
 }
 
-func (h *history) overview(end time.Time, interval int) Data {
-	h.Lock()
+func (h *history) overview(ctx context.Context, end time.Time, interval int) (Data, error) {
+	return h.overviewWithBudget(ctx, end, interval, 4096, 32<<20)
+}
+func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interval, frameLimit int, byteLimit int64) (Data, error) {
+	// Avoid adding an unbounded request queue to the journal owner. The same
+	// deadline governs wait, candidate inspection, canonical lookup and decoding.
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	ticker := time.NewTicker(10 * time.Millisecond)
+	defer ticker.Stop()
+	for {
+		if e := ctx.Err(); e != nil {
+			return nil, e
+		}
+		if h.TryLock() {
+			break
+		}
+		select {
+		case <-ctx.Done():
+			return nil, ctx.Err()
+		case <-ticker.C:
+		}
+	}
 	defer h.Unlock()
+	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit}
+	queryLimited := false
+	var scanErr error
+	classifyErr := func(e error) {
+		if errors.Is(e, errJournalScanLimit) || errors.Is(e, context.DeadlineExceeded) || errors.Is(e, context.Canceled) {
+			queryLimited = true
+		} else if e != nil {
+			scanErr = e
+		}
+	}
+	candidates := func(match func(journalFrame) bool) ([]journalFrame, error) {
+		var result []journalFrame
+		for i := len(h.frames) - 1; i >= 0; i-- {
+			if e := scan.check(); e != nil {
+				return nil, e
+			}
+			f := h.frames[i]
+			if !match(f) {
+				continue
+			}
+			if len(result) >= frameLimit {
+				return nil, errJournalScanLimit
+			}
+			result = append(result, f)
+		}
+		return result, nil
+	}
 	asOf := timestamp(end)
 	start := end.Add(-24 * time.Hour)
 	points := make([]overviewPoint, overviewBins)
@@ -39,6 +89,73 @@ func (h *history) overview(end time.Time, interval int) Data {
 			points[i].Incomplete = true
 		}
 	}
+	// Durable loss markers matter independently of successful controller
+	// polls. A dropped health row may have an original timestamp anywhere
+	// before its observation, so the affected prefix is conservatively partial.
+	firstOK, lastBad, lastOK := map[string]string{}, map[string]string{}, map[string]string{}
+	lossThrough := ""
+	coverageIncomplete := false
+	coverageFrames, e := candidates(func(f journalFrame) bool {
+		return f.kinds&kindBit("coverage") != 0 && f.max >= points[0].From && f.min <= asOf
+	})
+	if e == nil {
+		e = h.walkCanonicalBounded(coverageFrames, func(r row) error {
+			if r.Kind != "coverage" || r.Observed < points[0].From || r.Observed > asOf {
+				return nil
+			}
+			name, _ := r.Data["stream"].(string)
+			state, _ := r.Data["state"].(string)
+			reason, _ := r.Data["reason"].(string)
+			if name == "journal" && state != "ok" {
+				relevant := reason != "rollup_budget_limit"
+				if reason == "record_size_limit" {
+					if omitted, ok := r.Data["omittedObservations"].(map[string]any); ok {
+						n, valid := counter(omitted["health"])
+						relevant = valid && n > 0
+					}
+				}
+				if relevant && r.Observed > lossThrough {
+					lossThrough = r.Observed
+				}
+			}
+			if name == "health-retention" && state == "partial" && r.Observed > lossThrough {
+				lossThrough = r.Observed
+			}
+			required := false
+			for _, k := range overviewStreams {
+				if name == k {
+					required = true
+					break
+				}
+			}
+			if !required {
+				return nil
+			}
+			if state == "ok" {
+				if firstOK[name] == "" || r.Observed < firstOK[name] {
+					firstOK[name] = r.Observed
+				}
+				if r.Observed > lastOK[name] {
+					lastOK[name] = r.Observed
+				}
+			} else if state != "disabled" && r.Observed > lastBad[name] {
+				lastBad[name] = r.Observed
+			}
+			return nil
+		}, scan, kindBit("coverage"))
+	}
+	if e != nil {
+		classifyErr(e)
+		coverageIncomplete = true
+	}
+	for i := range points {
+		if coverageIncomplete || (lossThrough != "" && points[i].From <= lossThrough) {
+			points[i].Incomplete = true
+		}
+	}
+	if h.streams["health-retention"].State == "partial" {
+		points[len(points)-1].Incomplete = true
+	}
 	// At most thirty minutes of unique latest observations are resident.
 	// The fixed-size identity avoids retaining arbitrary provider/node/target labels.
 	// An extreme cardinality limit is explicit, not an inferred failure.
@@ -47,21 +164,24 @@ func (h *history) overview(end time.Time, interval int) Data {
 		limit = 8192
 	}
 	var median *float64
-	var scanErr error
-	for s := 0; s < overviewBins; s += overviewSlab {
+	for s := overviewBins - overviewSlab; s >= 0; s -= overviewSlab {
 		lo, hi := points[s].From, points[s+overviewSlab-1].To
-		var candidates []journalFrame
-		for _, fm := range h.frames {
-			if fm.kinds&kindBit("health") != 0 && fm.min <= asOf && fm.healthMaxAt >= lo && fm.healthMinAt <= hi {
-				candidates = append(candidates, fm)
+		frames, err := candidates(func(fm journalFrame) bool {
+			return fm.kinds&kindBit("health") != 0 && fm.min <= asOf && fm.healthMaxAt >= lo && fm.healthMinAt <= hi
+		})
+		if err != nil {
+			classifyErr(err)
+			for i := 0; i < s+overviewSlab; i++ {
+				points[i].Incomplete = true
 			}
+			break
 		}
 		type keyedProbe struct {
 			key [32]byte
 			bin int
 		}
 		latest := make(map[keyedProbe]overviewProbe)
-		err := h.walkCanonical(candidates, func(r row) error {
+		err = h.walkCanonicalBounded(frames, func(r row) error {
 			if r.Kind != "health" || r.Observed > asOf || r.At < lo || r.At > hi || (r.At == hi && s+overviewSlab != overviewBins) {
 				return nil
 			}
@@ -116,10 +236,12 @@ func (h *history) overview(end time.Time, interval int) Data {
 				points[bin].Incomplete = true
 			}
 			return nil
-		}, kindBit("health"))
+		}, scan, kindBit("health"))
 		if err != nil {
-			scanErr = err
-			break
+			classifyErr(err)
+			for i := 0; i < s+overviewSlab; i++ {
+				points[i].Incomplete = true
+			}
 		}
 		var delays []uint64
 		for key, sample := range latest {
@@ -138,6 +260,9 @@ func (h *history) overview(end time.Time, interval int) Data {
 				m = (m + float64(delays[len(delays)/2-1])) / 2
 			}
 			median = &m
+		}
+		if err != nil {
+			break
 		}
 	}
 	// Recorder coverage is independent of probe outcomes. A stale last poll
@@ -166,49 +291,19 @@ func (h *history) overview(end time.Time, interval int) Data {
 	if recording == "recording" && !allReady {
 		recording = "partial"
 	}
-	// Recent durable interruption followed by current good coverage qualifies as
-	// recovered, but the first ever startup does not.
+	// Recent durable interruption followed by current good coverage qualifies
+	// as recovered, but the first startup alone does not.
 	if recording == "recording" {
 		recent := timestamp(end.Add(-15 * time.Minute))
-		var candidates []journalFrame
-		for _, fm := range h.frames {
-			if fm.kinds&kindBit("coverage") != 0 && fm.max >= points[0].From && fm.min <= asOf {
-				candidates = append(candidates, fm)
+		for _, name := range overviewStreams {
+			if firstOK[name] != "" && firstOK[name] < lastBad[name] && lastBad[name] >= recent && lastOK[name] > lastBad[name] {
+				recording = "recovered"
+				break
 			}
 		}
-		firstOK, lastBad, lastOK := map[string]string{}, map[string]string{}, map[string]string{}
-		e := h.walkCanonical(candidates, func(r row) error {
-			if r.Observed < points[0].From || r.Observed > asOf {
-				return nil
-			}
-			name, _ := r.Data["stream"].(string)
-			if _, ok := streams[name]; !ok {
-				return nil
-			}
-			state, _ := r.Data["state"].(string)
-			if state == "ok" {
-				if firstOK[name] == "" || r.Observed < firstOK[name] {
-					firstOK[name] = r.Observed
-				}
-				if r.Observed > lastOK[name] {
-					lastOK[name] = r.Observed
-				}
-			} else if state != "disabled" && r.Observed > lastBad[name] {
-				lastBad[name] = r.Observed
-			}
-			return nil
-		}, kindBit("coverage"))
-		if e != nil {
-			storageError = true
-			recording = "storage_error"
-		} else {
-			for _, name := range overviewStreams {
-				if firstOK[name] != "" && firstOK[name] < lastBad[name] && lastBad[name] >= recent && lastOK[name] > lastBad[name] {
-					recording = "recovered"
-					break
-				}
-			}
-		}
+	}
+	if (recording == "recording" || recording == "recovered") && points[len(points)-1].Incomplete {
+		recording = "partial"
 	}
 	if scanErr != nil || h.indexError != nil {
 		for i := range points {
@@ -217,5 +312,5 @@ func (h *history) overview(end time.Time, interval int) Data {
 	} else if storageError {
 		points[len(points)-1].Incomplete = true
 	}
-	return Data{"version": 1, "backendId": h.id, "asOf": asOf, "bucketSeconds": int(overviewBucket / time.Second), "scope": "latest-provider-node-target-per-window", "trend": points, "current": points[len(points)-1], "medianMs": median, "coverage": Data{"lastPollAt": h.pollAt, "streams": streams, "intervalSeconds": interval, "storageError": storageError, "recording": recording}}
+	return Data{"version": 1, "backendId": h.id, "asOf": asOf, "bucketSeconds": int(overviewBucket / time.Second), "scope": "latest-provider-node-target-per-window", "trend": points, "current": points[len(points)-1], "medianMs": median, "coverage": Data{"lastPollAt": h.pollAt, "streams": streams, "intervalSeconds": interval, "storageError": storageError, "recording": recording, "queryLimited": queryLimited}}, nil
 }

@@ -1,7 +1,7 @@
 <template>
   <section class="space-y-3">
     <div
-      v-if="status !== 'ready'"
+      v-if="status !== 'ready' && !overview"
       class="flex flex-wrap items-center justify-between gap-2"
     >
       <span class="text-sm font-medium">
@@ -28,7 +28,7 @@
     </div>
 
     <p
-      v-if="error"
+      v-if="error && !overview"
       class="text-error text-xs"
       role="alert"
     >
@@ -117,8 +117,9 @@
       role="status"
     />
     <RuntimeOverview
-      v-if="overview && status === 'ready'"
+      v-if="overview"
       :overview="overview"
+      :stale="status !== 'ready'"
     />
   </section>
 </template>
@@ -138,7 +139,7 @@ import {
 } from '@/assembly/runtime-history-recorder'
 import { scheduleRecorderReceipts } from '@/store/proxy-operation-history'
 import { activeBackend, activeBackendHistoryBinding } from '@/store/setup'
-import { computed, ref, watch } from 'vue'
+import { computed, onUnmounted, ref, watch } from 'vue'
 import RuntimeOverview from './RuntimeOverview.vue'
 
 const props = defineProps<{ open: boolean }>()
@@ -150,6 +151,10 @@ const overview = ref<RecorderOverview>()
 const showPair = ref(false)
 const pairText = ref('')
 let epoch = 0
+const refreshInterval = 120_000
+let refreshTimer: ReturnType<typeof setInterval> | undefined
+let lastAttempt = 0
+let activeOverviewRequest: AbortController | undefined
 
 const requiresPairing = computed(
   () => error.value === 'backend-mismatch' || error.value === 'unauthorized',
@@ -172,22 +177,25 @@ const errorLabel = computed(() => {
   return 'runtimeRecorderUnreachable'
 })
 
-const load = async () => {
+const load = async (refresh = false) => {
   const recorder = connection.value
+  if (!props.open || !recorder || (refresh && (busy.value || showPair.value))) return
   const request = ++epoch
-  if (!props.open || !recorder) return
+  lastAttempt = Date.now()
   busy.value = true
   error.value = undefined
-  overview.value = undefined
+  if (!refresh) overview.value = undefined
   try {
     const capability = await verifyActiveRecorder(recorder)
     if (request !== epoch) return
     if (!capability.overview) {
       status.value = 'update'
+      overview.value = undefined
       scheduleRecorderReceipts()
       return
     }
-    const result = await readRecorderOverview(recorder)
+    activeOverviewRequest = new AbortController()
+    const result = await readRecorderOverview(recorder, activeOverviewRequest.signal)
     if (request !== epoch) return
     overview.value = result
     status.value = 'ready'
@@ -196,12 +204,19 @@ const load = async () => {
     if (request !== epoch) return
     status.value = 'unavailable'
     error.value = cause instanceof RecorderError ? cause.kind : 'invalid'
+    if (requiresPairing.value || error.value === 'storage') overview.value = undefined
   } finally {
-    if (request === epoch) busy.value = false
+    if (request === epoch) {
+      busy.value = false
+      activeOverviewRequest = undefined
+    }
   }
 }
 const reset = () => {
   epoch++
+  activeOverviewRequest?.abort()
+  activeOverviewRequest = undefined
+  lastAttempt = 0
   status.value = 'idle'
   busy.value = false
   overview.value = undefined
@@ -209,11 +224,43 @@ const reset = () => {
   pairText.value = ''
   showPair.value = Boolean(pendingRecorderGrant.value)
 }
+const refreshIfVisible = () => {
+  if (
+    props.open &&
+    connection.value &&
+    !showPair.value &&
+    !requiresPairing.value &&
+    status.value !== 'update' &&
+    document.visibilityState === 'visible' &&
+    !busy.value &&
+    Date.now() - lastAttempt >= refreshInterval
+  )
+    void load(true)
+}
+const syncTimer = () => {
+  if (refreshTimer !== undefined) clearInterval(refreshTimer)
+  refreshTimer = undefined
+  if (props.open && document.visibilityState === 'visible') {
+    refreshTimer = setInterval(refreshIfVisible, refreshInterval)
+  }
+}
+const onVisibility = () => {
+  syncTimer()
+  refreshIfVisible()
+}
+document.addEventListener('visibilitychange', onVisibility)
+onUnmounted(() => {
+  epoch++
+  activeOverviewRequest?.abort()
+  if (refreshTimer !== undefined) clearInterval(refreshTimer)
+  document.removeEventListener('visibilitychange', onVisibility)
+})
 watch(
   [() => props.open, activeBackendHistoryBinding, connection],
   () => {
     reset()
     if (props.open && connection.value) void load()
+    syncTimer()
   },
   { immediate: true },
 )
