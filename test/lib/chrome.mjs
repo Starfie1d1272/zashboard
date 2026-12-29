@@ -62,8 +62,17 @@ export const launchChrome = async ({ headless = true, args = [] } = {}) => {
       const exited = new Promise((resolve) => child.once('exit', resolve))
       child.kill()
       await Promise.race([exited, sleep(3000)])
+      if (child.exitCode === null && child.signalCode === null) {
+        child.kill('SIGKILL')
+        await Promise.race([exited, sleep(1000)])
+      }
+      if (child.exitCode === null && child.signalCode === null) {
+        throw new Error('Chrome did not exit before profile cleanup')
+      }
     }
-    await rm(userDataDir, { recursive: true, force: true })
+    // Chromium helper processes may still finish cache writes after parent exit.
+    // Retry the transient recursive-remove errors, but never suppress failure.
+    await rm(userDataDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 })
   }
 
   // Let Chrome bind the actual port rather than releasing a reserved port
