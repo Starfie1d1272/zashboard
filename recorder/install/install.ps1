@@ -24,6 +24,7 @@ if ($Update -and (!(Test-Path -LiteralPath $binary) -or !(Test-Path -LiteralPath
 }
 $oldTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($Update -and !$oldTask) { throw 'Existing per-user Recorder task not found.' }
+if ($oldTask -and $oldTask.State -eq 'Disabled') { throw 'Existing Recorder task is disabled. Enable it explicitly before installing an active service.' }
 if ($oldTask -and ($oldTask.Actions.Count -ne 1 -or $oldTask.Actions[0].Execute -ne $binary -or $oldTask.Actions[0].Arguments -ne ('serve --config "' + $config + '"'))) {
   throw 'Existing task does not belong to this installer.'
 }
@@ -57,12 +58,18 @@ New-Item -ItemType Directory -Force -Path (Split-Path $binary) | Out-Null
 # re-registered: preserve its repetition/restart guard and owner settings.
 $staged = "$binary.new"
 Copy-Item -LiteralPath $candidate -Destination $staged -Force
+$restoreTask = $false
 try {
-  if ($oldTask) { Stop-ScheduledTask -TaskName $taskName -TaskPath '\' }
-  if (Test-Path -LiteralPath $binary) { [System.IO.File]::Replace($staged, $binary, $null) }
+  if ($oldTask) {
+    Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    $restoreTask = $true
+    Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+  }
+  if (Test-Path -LiteralPath $binary) { [System.IO.File]::Replace($staged, $binary, [NullString]::Value) }
   else { Move-Item -LiteralPath $staged -Destination $binary }
 } finally {
   Remove-Item -LiteralPath $staged -ErrorAction SilentlyContinue
+  if ($restoreTask) { Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null }
 }
 if (!$oldTask) {
   $account = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name

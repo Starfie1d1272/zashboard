@@ -129,6 +129,8 @@ type cliCapabilities struct {
 	IntervalSeconds   int      `json:"intervalSeconds"`
 	Connections       bool     `json:"connections"`
 	Receipt           bool     `json:"receipt"`
+	Overview          bool     `json:"overview"`
+	Build             Data     `json:"build,omitempty"`
 }
 
 type cliStatus struct {
@@ -147,7 +149,7 @@ func (c recorderReadClient) status(at time.Time) cliStatus {
 		s.Reason = e.Error()
 		return s
 	}
-	if caps.Version != 1 || caps.BackendID != c.id || caps.IntervalSeconds < 1 {
+	if caps.Version != 1 || caps.BackendID != c.id || (caps.IntervalSeconds < 1 || caps.IntervalSeconds > 3600) {
 		s.Reason = "incompatible capabilities"
 		return s
 	}
@@ -211,6 +213,8 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 		q.Set("to", now())
 	}
 	prev := q.Get("cursor")
+	var detail, summary string
+	first := true
 	for {
 		var p cliHistoryPage
 		if e := c.decode("history", q, &p); e != nil {
@@ -218,6 +222,15 @@ func (c recorderReadClient) queryAll(q url.Values, out io.Writer) error {
 		}
 		if p.Version != 1 {
 			return errors.New("incompatible history response")
+		}
+		if p.Coverage.StorageError {
+			return errors.New("journal storage error")
+		}
+		if first {
+			detail, summary = p.Coverage.DetailDroppedThrough, p.Coverage.SummaryDroppedThrough
+			first = false
+		} else if detail != p.Coverage.DetailDroppedThrough || summary != p.Coverage.SummaryDroppedThrough {
+			return errors.New("history retention changed during pagination; emitted prefix is incomplete")
 		}
 		for _, v := range p.Events {
 			var compact bytes.Buffer
@@ -247,10 +260,14 @@ func agentReadCommand(args []string, out io.Writer) error {
 	id := f.String("id", "", "stable backend ID (required for remote; local status checks all by default)")
 	remote := f.String("url", "", "remote Recorder base, HTTPS or loopback")
 	token := f.String("token-env", "", "environment variable containing scoped read token")
-	provider := f.String("provider", "", "provider display name (diagnose)")
-	target := f.String("target", "", "exact observed probe URL (diagnose)")
-	asOf := f.String("as-of", "", "RFC3339 diagnostic upper bound")
-	fresh := f.Int("fresh-seconds", 300, "diagnostic freshness window in seconds")
+	var provider, target, asOf string
+	fresh := 300
+	if command == "diagnose" {
+		f.StringVar(&provider, "provider", "", "provider display name")
+		f.StringVar(&target, "target", "", "exact observed probe URL")
+		f.StringVar(&asOf, "as-of", "", "RFC3339 diagnostic upper bound")
+		f.IntVar(&fresh, "fresh-seconds", 300, "diagnostic freshness window in seconds")
+	}
 	if e := f.Parse(args[1:]); e != nil {
 		if errors.Is(e, flag.ErrHelp) {
 			return nil
@@ -266,20 +283,20 @@ func agentReadCommand(args []string, out io.Writer) error {
 			explicit = true
 		}
 	})
-	if command == "diagnose" || command == "capabilities" {
+	if command == "diagnose" || command == "capabilities" || command == "overview" {
 		c, e := makeReadClient(*p, explicit, *remote, *token, *id)
 		if e != nil {
 			return e
 		}
-		if command == "capabilities" {
-			return c.get("capabilities", nil, out)
+		if command != "diagnose" {
+			return c.get(command, nil, out)
 		}
-		if *provider == "" || *target == "" || *fresh < 1 || *fresh > 86400 {
+		if provider == "" || target == "" || fresh < 1 || fresh > 86400 {
 			return errors.New("diagnose requires --provider, --target and valid --fresh-seconds")
 		}
-		q := url.Values{"provider": {*provider}, "target": {*target}, "freshSeconds": {fmt.Sprint(*fresh)}}
-		if *asOf != "" {
-			s, e := date(*asOf)
+		q := url.Values{"provider": {provider}, "target": {target}, "freshSeconds": {fmt.Sprint(fresh)}}
+		if asOf != "" {
+			s, e := date(asOf)
 			if e != nil {
 				return e
 			}

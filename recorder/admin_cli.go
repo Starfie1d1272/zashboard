@@ -22,8 +22,9 @@ func configSummary(c Config) Data {
 }
 
 func configCommand(args []string, out io.Writer) error {
-	if len(args) == 0 {
-		return errors.New("expected config list, check, set, revoke or remove")
+	if len(args) == 0 || args[0] == "--help" || args[0] == "-h" {
+		_, e := fmt.Fprintln(out, "config list | check | set | revoke | remove; use config ACTION --help")
+		return e
 	}
 	action := args[0]
 	f := flag.NewFlagSet("config "+action, flag.ContinueOnError)
@@ -50,6 +51,15 @@ func configCommand(args []string, out io.Writer) error {
 		return e
 	}
 	if action == "list" || action == "check" {
+		unexpected := false
+		f.Visit(func(v *flag.Flag) {
+			if v.Name != "config" {
+				unexpected = true
+			}
+		})
+		if unexpected {
+			return errors.New("unrelated configuration flags")
+		}
 		return json.NewEncoder(out).Encode(configSummary(c))
 	}
 	if action != "set" && action != "remove" && action != "revoke" {
@@ -57,7 +67,7 @@ func configCommand(args []string, out io.Writer) error {
 	}
 	// All offline configuration changes are serialized, including concurrent
 	// CLI mutation once the entrypoint uses this same lock.
-	lock, e := lockJournal(*p + ".lock")
+	lock, e := configLock(*p)
 	if e != nil {
 		return e
 	}
@@ -77,6 +87,9 @@ func configCommand(args []string, out io.Writer) error {
 		}
 	}
 	if *id != "" && index < 0 {
+		if action == "remove" && !has["interval"] && !has["budget"] && !has["connections"] && !has["secret-env"] && !has["origin"] && !has["controller-alias"] {
+			return json.NewEncoder(out).Encode(Data{"version": 1, "changed": false, "restartRequired": false, "configuration": configSummary(c)})
+		}
 		return errors.New("unknown backend")
 	}
 	if action == "set" {
