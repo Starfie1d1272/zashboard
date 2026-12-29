@@ -16,7 +16,7 @@ TOKEN = "synthetic-value-not-for-output"
 
 
 @contextmanager
-def controller(version, *, secret=None, redirect=None):
+def controller(version, *, secret=None, redirect=None, root_missing=False):
     methods = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -45,6 +45,9 @@ def controller(version, *, secret=None, redirect=None):
                 self.send_response(401)
                 self.end_headers()
                 self.wfile.write(TOKEN.encode())
+                return
+            if root_missing and self.path in ('/', '/controller'):
+                self.send_error(404)
                 return
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
@@ -96,7 +99,7 @@ def fixture_state():
             yield Path(tmp).resolve() / 'state'
 
 
-with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0') as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
+with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0', root_missing=True) as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
     env = {**os.environ, 'ZASHBOARD_CONFIG_DIR': str(state_dir), 'ZS_TEST_TOKEN': TOKEN, 'ZASHBOARD_FEEDBACK_HINT': '0'}
 
     def invoke(*args, expect=0, override=None, structured=True, stdin=None):
@@ -143,7 +146,15 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     assert invoke('profile', 'show', 'a')['data']['endpoint'] == f'{a}/controller'
     invoke('profile', 'use', 'a')
     assert invoke('status')['profile'] == 'a'
+    calls_before_caps = len(first)
     caps = invoke('capabilities')
+    assert first[calls_before_caps:] == [('/controller/version', f'Bearer {TOKEN}'), ('/controller', f'Bearer {TOKEN}')]
+    assert caps['data']['scope'] == 'controller' and caps['data']['discovery'] == 'version-and-root-only'
+    domains = caps['data']['domains']
+    assert set(domains) == {'status', 'groups', 'nodes', 'test', 'providers', 'rules', 'connections', 'traffic', 'memory', 'logs', 'config', 'dns', 'cache', 'geo', 'core', 'ui', 'smart'}
+    assert domains['status'] == {'read': 'verified'}
+    assert domains['providers'] == {'read': 'unknown', 'write': 'unknown', 'probe': 'unknown'}
+    assert all(state == 'unknown' for name, actions in domains.items() if name != 'status' for state in actions.values())
     assert caps['data']['writes'] == 'unknown'
     assert caps['evidence'] == [{'method': 'GET', 'route': '/version', 'state': 'verified'},
                                 {'method': 'GET', 'route': '/', 'state': 'verified'}]
@@ -151,6 +162,10 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     invoke('profile', 'add', 'redirect', '--url', r, '--token-env', 'ZS_TEST_TOKEN')
     assert invoke('status', '--profile', 'redirect', expect=1)['error']['code'] == 'redirect'
     assert len(redirected) == 1 and len(second) == 1
+    caps_b = invoke('capabilities', '--profile', 'b')
+    assert caps_b['evidence'][-1] == {'method': 'GET', 'route': '/', 'state': 'unsupported'}
+    assert caps_b['data']['domains'] == domains
+    assert second[1:] == [('/version', None), ('/', None)]
     for domain in ('groups', 'nodes', 'test', 'providers', 'rules', 'connections', 'traffic', 'memory',
                    'logs', 'config', 'dns', 'cache', 'geo', 'core', 'ui', 'smart'):
         assert f' {domain} ' in invoke(domain, '--help')['data']['help']
@@ -163,7 +178,13 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     assert uncertain['state'] == 'unknown' and uncertain['error']['httpStatus'] == 500
     assert first.count(('/controller/proxies/fixture', f'Bearer {TOKEN}')) == writes_before + 1
     assert invoke('groups', 'show', 'fixture', '--profile', 'a')['data']['now'] == 'first'
-    assert invoke('nodes', 'list', '--profile', 'a')['state'] == 'verified'
+    calls_before_nodes = len(first)
+    nodes = invoke('nodes', 'list', '--profile', 'a')
+    assert nodes['state'] == 'verified' and len(nodes['data']['nodes']) == 1
+    assert nodes['data']['inventoryScope'] == 'controller-proxies'
+    assert nodes['data']['providerMembersEnumerated'] is False
+    assert nodes['data']['providerMembersCommand'] == 'providers proxies show PROVIDER [NODE]'
+    assert first[calls_before_nodes:] == [('/controller/proxies', f'Bearer {TOKEN}')]
     assert invoke('rules', 'list', '--profile', 'a')['state'] == 'verified'
     assert invoke('connections', 'list', '--profile', 'a')['state'] == 'verified'
     assert invoke('providers', 'proxies', 'list', '--profile', 'a')['state'] == 'verified'

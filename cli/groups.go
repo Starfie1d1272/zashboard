@@ -19,7 +19,8 @@ Select/unpin verify the Controller's group state, not the route of real traffic.
 const nodesHelp = `zashboard nodes list
 zashboard nodes show NODE
 
-Nodes exclude policy groups. For provider nodes, use providers proxies show PROVIDER NODE.`
+Nodes list shows non-group entries in the Controller /proxies inventory, not a complete provider-member inventory.
+For provider members, use providers proxies list and providers proxies show PROVIDER [NODE].`
 
 type proxySample struct {
 	Time  time.Time `json:"time"`
@@ -69,10 +70,17 @@ func proxyListResult(op, profile, kind string, values []proxyResource) result {
 		items = append(items, fmt.Sprintf("%q (%s)", node.Name, node.Type))
 	}
 	human := fmt.Sprintf("%d %s", len(items), kind)
+	data := map[string]any{kind: values}
+	if kind == "nodes" {
+		data["inventoryScope"] = "controller-proxies"
+		data["providerMembersEnumerated"] = false
+		data["providerMembersCommand"] = "providers proxies show PROVIDER [NODE]"
+		human += " in /proxies (provider members not enumerated)"
+	}
 	if len(items) > 0 {
 		human += "\n" + strings.Join(items, "\n")
 	}
-	return verified(op, profile, map[string]any{kind: values}, human)
+	return verified(op, profile, data, human)
 }
 
 func (a *application) groupsCommand(ctx context.Context, args []string) result {
