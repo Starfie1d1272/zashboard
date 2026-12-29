@@ -40,7 +40,7 @@
         v-else-if="!showPair"
         class="btn btn-xs"
         type="button"
-        :disabled="!activeBackend"
+        :disabled="!activeBackend || recorderBindingsLoading"
         @click="showPair = true"
       >
         {{ $t('runtimeEnable') }}
@@ -103,7 +103,7 @@
         <button
           type="submit"
           class="btn btn-sm"
-          :disabled="!activeBackend || busy || (!pendingRecorderGrant && !pairText.trim())"
+          :disabled="!activeBackend || recorderBindingsLoading || busy || (!pendingRecorderGrant && !pairText.trim())"
         >
           {{ $t('runtimeConnect') }}
         </button>
@@ -293,6 +293,8 @@ import {
   connectRecorder,
   forgetActiveRecorder,
   pendingRecorderGrant,
+  recorderBindingsLoading,
+  recorderBindingsError,
   verifyActiveRecorder,
   readRecorderHistory,
   RecorderError,
@@ -342,12 +344,14 @@ const requiresPairing = computed(
 const statusLabel = computed(() => {
   if (status.value === 'ready') return 'runtimeRecorderConnected'
   if (status.value === 'unavailable') return 'runtimeRecorderUnavailable'
-  if (busy.value) return 'runtimeRecorderChecking'
+  if (recorderBindingsError.value) return 'runtimeRecorderStorageError'
+  if (busy.value || recorderBindingsLoading.value || connection.value) return 'runtimeRecorderChecking'
   return 'runtimeRecorderAbsent'
 })
 const errorLabel = computed(() => {
   if (error.value === 'backend-mismatch') return 'runtimeBackendMismatch'
   if (error.value === 'unauthorized') return 'runtimeAuthorizationFailed'
+  if (error.value === 'storage') return 'runtimeRecorderStorageError'
   if (error.value === 'invalid') return 'runtimeInvalidPairing'
   return 'runtimeRecorderUnreachable'
 })
@@ -413,7 +417,7 @@ const reset = () => {
 }
 
 watch(
-  [() => props.open, activeBackendHistoryBinding],
+  [() => props.open, activeBackendHistoryBinding, connection],
   () => {
     reset()
     if (props.open && connection.value) void load()
@@ -450,9 +454,13 @@ const cancelPair = () => {
   showPair.value = false
   error.value = undefined
 }
-const disconnect = () => {
-  forgetActiveRecorder()
-  reset()
+const disconnect = async () => {
+  try {
+    await forgetActiveRecorder()
+    reset()
+  } catch {
+    error.value = 'storage'
+  }
 }
 
 const formatTime = (value?: string) => {

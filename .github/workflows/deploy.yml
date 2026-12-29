@@ -38,6 +38,7 @@ jobs:
         run: |
           pnpm build:no-fonts
           timeout 60s pnpm test:verify --provider-only
+          timeout 60s node test/recorder-persistence.mjs
       - name: Package and verify all dashboard variants
         if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v'))
         run: |
