@@ -14,8 +14,12 @@ func lockState(path string) (*os.File, error) {
 	if err != nil {
 		return nil, err
 	}
+	return lockOpenedState(f)
+}
+
+func lockOpenedState(f *os.File) (*os.File, error) {
 	var o windows.Overlapped
-	err = windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o)
+	err := windows.LockFileEx(windows.Handle(f.Fd()), windows.LOCKFILE_EXCLUSIVE_LOCK|windows.LOCKFILE_FAIL_IMMEDIATELY, 0, 1, 0, &o)
 	if err != nil {
 		f.Close()
 		return nil, err

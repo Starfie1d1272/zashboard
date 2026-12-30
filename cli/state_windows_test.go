@@ -36,6 +36,21 @@ func TestWindowsStateRejectsForeignACL(t *testing.T) {
 	if err = s.read(name, &v); err != nil {
 		t.Fatal(err)
 	}
+	// A second write reuses the lock and atomically replaces the data file.
+	// In an elevated token both new files must still belong to the user.
+	if e := s.mutate(name, &v, func() *commandError {
+		v["second"] = true
+		return nil
+	}); e != nil {
+		t.Fatalf("second private state write: %s", e.Message)
+	}
+	for _, file := range []string{name, name + ".lock"} {
+		path := filepath.Join(dir, file)
+		info, err := os.Lstat(path)
+		if err != nil || !privateStateFile(path, info) {
+			t.Fatalf("state file %s must belong to the current user", file)
+		}
+	}
 	// A read-only Everyone grant is enough to break the promised private
 	// state contract. Mutate only the synthetic fixture's DACL.
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + own.String() + ")(A;;FR;;;WD)")

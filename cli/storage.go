@@ -79,7 +79,7 @@ func (s store) mutate(name string, dst any, change func() *commandError) *comman
 	} else if err != nil && !errors.Is(err, os.ErrNotExist) {
 		return stateReadError()
 	}
-	lock, err := lockState(lockPath)
+	lock, err := lockPrivateState(lockPath)
 	if err != nil {
 		return failure("state_busy", "Cannot acquire the CLI state lock; retry after any other CLI writer exits")
 	}
@@ -94,7 +94,7 @@ func (s store) mutate(name string, dst any, change func() *commandError) *comman
 	if err != nil || len(data)+1 > stateLimit {
 		return failure("state_limit", "CLI state exceeds its size limit")
 	}
-	f, err := os.CreateTemp(s.dir, ".write-")
+	f, err := createStateTemp(s.dir)
 	if err != nil {
 		return failure("state_unavailable", "Cannot create temporary CLI state in the private configuration directory")
 	}

@@ -9,6 +9,10 @@ import (
 	"syscall"
 )
 
+func lockPrivateState(path string) (*os.File, error) { return lockState(path) }
+
+func createStateTemp(dir string) (*os.File, error) { return os.CreateTemp(dir, ".write-") }
+
 func stateHome() (string, error) { return os.UserConfigDir() }
 
 func unixOwner(info os.FileInfo) (int, bool) {
