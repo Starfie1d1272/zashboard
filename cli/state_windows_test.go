@@ -51,6 +51,22 @@ func TestWindowsStateRejectsForeignACL(t *testing.T) {
 			t.Fatalf("state file %s must belong to the current user", file)
 		}
 	}
+	// Preserve the original Windows lock sharing: a held lock cannot be
+	// renamed or removed, which would otherwise split the lock identity.
+	lockPath := filepath.Join(dir, name+".lock")
+	lock, err := lockPrivateState(lockPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Run("held lock cannot be replaced", func(t *testing.T) {
+		if err := os.Rename(lockPath, lockPath+".moved"); err == nil {
+			t.Fatal("renamed a held state lock")
+		}
+		if err := os.Remove(lockPath); err == nil {
+			t.Fatal("removed a held state lock")
+		}
+	})
+	lock.Close()
 	// A read-only Everyone grant is enough to break the promised private
 	// state contract. Mutate only the synthetic fixture's DACL.
 	sd, err := windows.SecurityDescriptorFromString("D:P(A;;FA;;;" + own.String() + ")(A;;FR;;;WD)")

@@ -102,7 +102,7 @@ func openPrivateStateFile(path string, disposition uint32) (*os.File, error) {
 	attrs := windows.SecurityAttributes{SecurityDescriptor: sd}
 	attrs.Length = uint32(unsafe.Sizeof(attrs))
 	h, err := windows.CreateFile(ptr, windows.GENERIC_READ|windows.GENERIC_WRITE,
-		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE|windows.FILE_SHARE_DELETE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
 		&attrs, disposition, windows.FILE_ATTRIBUTE_NORMAL, 0)
 	if err != nil {
 		return nil, err
