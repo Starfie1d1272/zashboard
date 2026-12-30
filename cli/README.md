@@ -90,3 +90,17 @@ The optional Recorder uses its established per-user desktop supervisor and stora
 ## Development feedback
 
 Use `zashboard feedback add --help` to report friction with expected/observed behavior, a blocker and an improvement. For automated use prefer `feedback add --stdin` with an explicit `{"expected":"…","observed":"…","blocker":"…","suggestion":"…","domain":"status","state":"unknown"}` object. Never include raw command arguments, credentials, node/connection details or live configs. Entries retain the build identity, are local only and expire after 30 days (up to 64 entries). `feedback export` produces JSONL with coarse dates and best-effort redaction; review it before sharing. Nothing submits an Issue automatically. `ZASHBOARD_FEEDBACK_HINT=0` disables candidate hints; stable builds never emit them.
+
+### Managed device routes (opt-in Native)
+
+Unlike a profile's runtime rules or a single-node request, `routes` owns only the
+local device's pre-provisioned Mihomo Native slots. Native provisions protected
+state and an owner inbox, and its privileged lifecycle task processes requests.
+Use `routes add DOMAIN --match exact|suffix --node NODE [--provider NAME]
+--ttl 30m` for a lease, or `--permanent`; use `routes list` and
+`routes remove DOMAIN --match exact|suffix`. A queued request has a random ID;
+`routes receipt ID` reads its outcome. The readback verifies managed selector
+and local rule-provider state, **not actual traffic or existing connections**.
+Requests do not reload the whole Controller config, switch unrelated groups, or
+probe traffic. No `--profile` is accepted. Only the Native admin helper may
+provision/reconcile; unprovisioned or unsupported layouts fail closed.
