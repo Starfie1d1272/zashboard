@@ -52,7 +52,7 @@ func acquireRecorderServiceWriteLock(dir string) (*os.File, *commandError) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		return nil, unavailable()
 	}
-	f, err := lockState(path)
+	f, err := lockPrivateState(path)
 	if err != nil {
 		return nil, failure("service_busy", "Could not acquire the Recorder service operation lock; no changes made. Retry after the other operation finishes")
 	}

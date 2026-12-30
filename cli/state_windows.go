@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/rand"
 	"errors"
 	"os"
 	"path/filepath"
@@ -79,6 +80,52 @@ func safeWindowsState(path string, user *windows.SID, private bool) bool {
 func privateStateFile(path string, _ os.FileInfo) bool {
 	user, err := currentSID()
 	return err == nil && safeWindowsState(path, user, true)
+}
+
+// Create state files with the same explicit owner and trusted principals as
+// their directory. Elevated Windows tokens otherwise default new file owners
+// to Administrators, which fails the user's private-file contract.
+func openPrivateStateFile(path string, disposition uint32) (*os.File, error) {
+	user, err := currentSID()
+	if err != nil {
+		return nil, err
+	}
+	s := user.String()
+	sd, err := windows.SecurityDescriptorFromString("O:" + s + "D:P(A;;FA;;;SY)(A;;FA;;;BA)(A;;FA;;;" + s + ")")
+	if err != nil {
+		return nil, err
+	}
+	ptr, err := windows.UTF16PtrFromString(path)
+	if err != nil {
+		return nil, err
+	}
+	attrs := windows.SecurityAttributes{SecurityDescriptor: sd}
+	attrs.Length = uint32(unsafe.Sizeof(attrs))
+	h, err := windows.CreateFile(ptr, windows.GENERIC_READ|windows.GENERIC_WRITE,
+		windows.FILE_SHARE_READ|windows.FILE_SHARE_WRITE,
+		&attrs, disposition, windows.FILE_ATTRIBUTE_NORMAL, 0)
+	if err != nil {
+		return nil, err
+	}
+	return os.NewFile(uintptr(h), path), nil
+}
+
+func createStateTemp(dir string) (*os.File, error) {
+	return openPrivateStateFile(filepath.Join(dir, ".write-"+rand.Text()), windows.CREATE_NEW)
+}
+
+func lockPrivateState(path string) (*os.File, error) {
+	f, err := openPrivateStateFile(path, windows.OPEN_ALWAYS)
+	if err != nil {
+		return nil, err
+	}
+	info, err := f.Stat()
+	current, pathErr := os.Lstat(path)
+	if err != nil || pathErr != nil || !info.Mode().IsRegular() || !os.SameFile(info, current) || !privateStateFile(path, current) {
+		f.Close()
+		return nil, errors.New("unsafe private state lock")
+	}
+	return lockOpenedState(f)
 }
 
 func mkdirPrivate(path string, user *windows.SID) error {
