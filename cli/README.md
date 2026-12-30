@@ -1,17 +1,40 @@
-# Zashboard CLI (development)
+# Zashboard CLI
 
-The native CLI talks to a running Mihomo Controller directly. It does not start the core, require a dashboard, or install a service. The CLI offers read-only inspection, named Controller operations, bounded watches and explicit maintenance. Profile and feedback changes remain local.
+The native CLI talks to a running Mihomo Controller directly, independently of the dashboard or a resident service. The CLI offers read-only inspection, named Controller operations, bounded watches and explicit maintenance. Profile and feedback changes remain local.
 
-## Build and first use
+## Install and first use
 
-From the repository root, with Go 1.26 and Python 3 available:
+Full binaries include the no-fonts dashboard and the native CLI. Download the matching artifact from a candidate [dashboard build](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) or a [release](https://github.com/Starfie1d1272/zashboard/releases) that includes Full.
+
+| System | Artifact |
+| --- | --- |
+| Windows | `zashboard-full-windows-amd64.exe` / `zashboard-full-windows-arm64.exe` |
+| macOS | `zashboard-full-darwin-arm64` (Apple silicon) / `zashboard-full-darwin-amd64` (Intel) |
+| Linux | `zashboard-full-linux-amd64` / `zashboard-full-linux-arm64` |
+
+Match the SHA-256 in the build's `SHA256SUMS` before renaming: `sha256sum FILE` (Linux), `shasum -a 256 FILE` (macOS) or `Get-FileHash FILE -Algorithm SHA256` (PowerShell). Rename to `zashboard` (`zashboard.exe` on Windows), place it in a user PATH directory such as `~/.local/bin` on macOS/Linux, and on Unix run `chmod +x zashboard`. The manifest `artifacts.json` records edition, bytes, version, commit and hashes.
+
+~~~sh
+zashboard --json version
+zashboard --json capabilities --local
+zashboard profile add local --url http://127.0.0.1:9090 --token-env MIHOMO_TOKEN
+zashboard --profile local --json status
+zashboard --profile local --json capabilities
+~~~
+
+Open the dashboard on demand with `zashboard --profile local ui serve`, or export it with `zashboard ui export DIRECTORY`. Lite ZIPs remain standalone static dashboards; their existing Mihomo UI update URLs are unchanged.
+
+Mihomo Stable v1.19.36 is the initial API baseline; supported operations on older cores and Smart depend on the controller's reported capabilities and actual responses. Continuous history uses the optional Recorder. Managed domain routes require the corresponding opt-in Mihomo Native provisioning.
+
+Default CLI state: Linux `$XDG_CONFIG_HOME/zashboard/cli` (or `~/.config/zashboard/cli`), macOS `~/Library/Application Support/zashboard/cli`, Windows `%LOCALAPPDATA%\zashboard\cli`.
+
+### Build from source
+
+From the repository root, with Go 1.26 and Python 3 available, build a headless development CLI:
 
 ~~~sh
 cli/build.sh /tmp/zashboard development
 /tmp/zashboard version
-/tmp/zashboard profile add local --url http://127.0.0.1:9090 --token-env MIHOMO_TOKEN
-/tmp/zashboard --profile local --json status
-/tmp/zashboard --profile local --json capabilities
 ~~~
 
 Provide the credential in the named process environment using your secret manager or safe shell input; do not put the token itself in the command. Profile files store names, endpoints and credential references, not credential values. Use HTTPS with a valid certificate for remote authenticated Controllers. The Controller client does not follow redirects or send Controller requests through environment proxies. Explicit public network diagnostics and release lookup use the host route and environment proxy settings; they never receive the Controller credential.

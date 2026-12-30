@@ -9,9 +9,9 @@
   <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/%E6%90%AD%E9%85%8D-Mihomo%20Native-ea580c?style=flat-square" alt="搭配 Mihomo Native 使用"></a>
 </p>
 
-[English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [开发指南](docs/development.md)
+[English](README.en.md) · [部署与更新](docs/deployment.md) · [连接参数](docs/configuration.md) · [CLI 指南](cli/README.md) · [开发指南](docs/development.md)
 
-Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [Mihomo Smart](https://github.com/vernesong/mihomo) 的轻量控制面板。由内核直接托管静态文件，在电脑或手机浏览器中就能切换节点、查看连接、排查分流问题，并通过运行历史为 Agent 提供可核查的分析依据。
+Zashboard 是面向人和 Agent 的 [Mihomo](https://github.com/MetaCubeX/mihomo) 与 [Mihomo Smart](https://github.com/vernesong/mihomo) 管理客户端。原生 CLI 可直接管理控制器；同源 Web 面板可由 CLI 按需提供，也可由内核托管静态文件。
 
 日常用于 [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native)（桌面/网关）与 [Cexing](https://github.com/Starfie1d1272/Cexing)（HarmonyOS）。
 
@@ -27,7 +27,12 @@ Zashboard 是一个适用于 [Mihomo](https://github.com/MetaCubeX/mihomo) 和 [
 
 ## 快速开始
 
-从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`（内置字体）或 `dist-no-fonts.zip`（使用本机字体），或按[开发指南](docs/development.md)从源码构建。开发版可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 最近一次成功构建中下载 `dashboard` 产物。
+- **Full**：下载对应操作系统与架构的原生 CLI，内置无字体版面板，可按需运行 `zashboard ui serve` 或导出静态资源。参见[安装步骤](docs/deployment.md#full-安装)和[命令指南](cli/README.md)。
+- **Lite**：独立静态面板，适用于浏览器、路由器和 Mihomo 自带的 Web 托管，按下面的步骤部署。
+
+### Lite 部署
+
+从 [Releases](https://github.com/Starfie1d1272/zashboard/releases) 下载 `dist.zip`（内置字体）或 `dist-no-fonts.zip`（使用本机字体），或按[开发指南](docs/development.md)从源码构建。开发版可从 [Actions](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) 包含 `dashboard` 产物的成功构建中下载。
 
 将 `dist/` 中的文件放入 Mihomo 配置目录下的 `ui/`，确认路径为 `ui/index.html`。在已有配置中设置以下两项，保留原有的控制器地址和密钥。
 
