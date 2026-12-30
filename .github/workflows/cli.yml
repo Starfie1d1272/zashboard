@@ -44,6 +44,9 @@ jobs:
       - name: Check native CLI and local transports
         working-directory: cli
         run: go vet ./... && go test ./...
+      - name: Verify Windows Recorder principal rollback
+        if: matrix.goos == 'windows'
+        run: powershell.exe -NoProfile -NonInteractive -File recorder/install/install_windows_test.ps1
       - name: Verify managed Native route lifecycle and owner ACLs
         if: matrix.goos == 'linux'
         working-directory: cli

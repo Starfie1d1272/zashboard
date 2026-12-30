@@ -236,7 +236,7 @@ function Owned($t) {
             [System.Security.Principal.NTAccount]::new($t.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
         }
         return ($sid.Value -eq [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value -and
-            $t.Principal.LogonType -eq 'Interactive' -and $t.Principal.RunLevel -eq 'Limited' -and
+            $t.Principal.LogonType -in @('Interactive','S4U') -and $t.Principal.RunLevel -eq 'Limited' -and
             $t.Actions.Count -eq 1 -and $t.Actions[0].Execute -eq $binary -and
             $t.Actions[0].Arguments -eq ('serve --config "' + $config + '"'))
     } catch { return $false }

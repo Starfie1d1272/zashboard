@@ -25,21 +25,46 @@ if ($Update -and (!(Test-Path -LiteralPath $binary) -or !(Test-Path -LiteralPath
 $oldTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($Update -and !$oldTask) { throw 'Existing per-user Recorder task not found.' }
 if ($oldTask -and $oldTask.State -eq 'Disabled') { throw 'Existing Recorder task is disabled. Enable it explicitly before installing an active service.' }
-if ($oldTask) {
-  $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+function Test-TaskOwner($task) {
   try {
-    $taskOwner = if ($oldTask.Principal.UserId -match '^S-1-') {
-      [System.Security.Principal.SecurityIdentifier]::new($oldTask.Principal.UserId)
+    $taskOwner = if ($task.Principal.UserId -match '^S-1-') {
+      [System.Security.Principal.SecurityIdentifier]::new($task.Principal.UserId)
     } else {
-      [System.Security.Principal.NTAccount]::new($oldTask.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
+      [System.Security.Principal.NTAccount]::new($task.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
     }
-  } catch { throw 'Existing task principal cannot be verified.' }
-  if ($taskOwner.Value -ne $owner.User.Value -or $oldTask.Principal.LogonType -ne 'Interactive' -or $oldTask.Principal.RunLevel -ne 'Limited') {
-    throw 'Existing task principal is not the expected per-user limited interactive owner.'
-  }
+    return ($taskOwner.Value -eq $owner.User.Value -and
+      $task.Principal.LogonType -in @('Interactive','S4U') -and $task.Principal.RunLevel -eq 'Limited')
+  } catch { return $false }
 }
-if ($oldTask -and ($oldTask.Actions.Count -ne 1 -or $oldTask.Actions[0].Execute -ne $binary -or $oldTask.Actions[0].Arguments -ne ('serve --config "' + $config + '"'))) {
+if ($oldTask -and !(Test-TaskOwner $oldTask)) {
+  throw 'Existing task principal is not the expected per-user limited owner.'
+}
+function Test-TaskAction($task) {
+  return ($task.Actions.Count -eq 1 -and $task.Actions[0].Execute -eq $binary -and
+    $task.Actions[0].Arguments -eq ('serve --config "' + $config + '"'))
+}
+if ($oldTask -and !(Test-TaskAction $oldTask)) {
   throw 'Existing task does not belong to this installer.'
+}
+# Restore the original principal while the task is disabled. Return a truthful
+# readback state, never permission to re-enable an unverified previous writer.
+function Restore-InteractiveTaskPrincipal($previousPrincipal) {
+  try {
+    Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Principal $previousPrincipal | Out-Null
+  } catch {
+    # A failed scheduler call may still have changed the task; verify readback.
+  }
+  try {
+    Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+    $restored = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+  } catch { return 'unconfirmed' }
+  if (!$restored -or $restored.State -ne 'Disabled') { return 'unconfirmed' }
+  if ((Test-TaskOwner $restored) -and (Test-TaskAction $restored) -and $restored.Principal.LogonType -eq 'Interactive') {
+    return 'restored'
+  }
+  return 'disabled'
 }
 if (!$NonInteractive) {
   $Controller = Read-Host 'Controller base URL (empty = keep current bindings)'
@@ -89,6 +114,8 @@ $previous = "$binary.rollback.$([guid]::NewGuid())"
 $installed = $false
 $disabled = $false
 $completed = $false
+$principalMigrationAttempted = $false
+$principalMigrationVerified = $false
 Copy-Item -LiteralPath $candidate -Destination $staged -Force
 if (Test-Path -LiteralPath $binary) { Copy-Item -LiteralPath $binary -Destination $previous }
 try {
@@ -96,6 +123,23 @@ try {
     Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
     $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+    if ($oldTask.Principal.LogonType -eq 'Interactive') {
+      # Migrate only the principal, preserving the existing action, triggers and settings.
+      # S4U runs in a noninteractive session without storing an account password.
+      $principal = New-ScheduledTaskPrincipal -UserId $owner.Name -LogonType S4U -RunLevel Limited
+      $principalMigrationAttempted = $true
+      Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Principal $principal | Out-Null
+      $migrated = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+      if ($migrated.State -ne 'Disabled') {
+        Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+        Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+        $migrated = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+      }
+      if (!(Test-TaskOwner $migrated) -or !(Test-TaskAction $migrated) -or $migrated.Principal.LogonType -ne 'S4U' -or $migrated.State -ne 'Disabled') {
+        throw 'Recorder background task principal migration could not be verified.'
+      }
+      $principalMigrationVerified = $true
+    }
   }
   if (Test-Path -LiteralPath $binary) { [IO.File]::Replace($staged, $binary, [NullString]::Value) }
   else { Move-Item -LiteralPath $staged -Destination $binary }
@@ -109,7 +153,7 @@ try {
     $action = New-ScheduledTaskAction -Execute $binary -Argument ('serve --config "' + $config + '"')
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $account
     $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
-    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
     Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger @($logon,$repeat) -Principal $principal -Settings $settings | Out-Null
   }
@@ -131,6 +175,18 @@ try {
     $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
     if ($installed) { [IO.File]::Replace($previous, $binary, [NullString]::Value); $installed = $false }
+    $principalRollback = 'restored'
+    if ($principalMigrationAttempted) {
+      $principalRollback = Restore-InteractiveTaskPrincipal $oldTask.Principal
+      if ($principalRollback -ne 'restored') {
+        $phase = if ($principalMigrationVerified) { 'background startup' } else { 'principal migration' }
+        if ($principalRollback -eq 'disabled') {
+          Write-Warning "Recorder $phase failed; previous principal could not be verified. Task remains disabled."
+        } else {
+          Write-Warning "Recorder $phase failed; previous principal and disabled state could not be confirmed. Inspect the task before restarting."
+        }
+      }
+    }
     # A signature read error is not permission to re-enable the old writer.
     $disabled = $false
     try { $compatible = (Get-JournalSignature) -eq $oldSignature } catch {
@@ -140,8 +196,12 @@ try {
     if (!$compatible) {
       # Do not re-enable the old task's repeat trigger on a changed format.
       $disabled = $false
-      Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
-    } else {
+      if ($principalRollback -eq 'unconfirmed') {
+        Write-Warning 'Journal format changed; do not restart the previous binary. Task disabled state could not be confirmed.'
+      } else {
+        Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
+      }
+    } elseif ($principalRollback -eq 'restored') {
       Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
       $disabled = $false
       if ($wasRunning) { Start-ScheduledTask -TaskName $taskName -TaskPath '\' }

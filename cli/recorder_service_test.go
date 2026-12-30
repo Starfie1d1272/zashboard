@@ -8,7 +8,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -193,5 +195,70 @@ func TestWindowsServiceResultClassification(t *testing.T) {
 		} else if e == nil || (mode == "ownership" && e.Code != "service_ownership") || (mode == "unconfirmed" && e.state != "unknown") {
 			t.Fatalf("Incorrect mutation result: %+v %+v", observed, e)
 		}
+	}
+}
+
+// Exercise the exact Task Scheduler ownership predicate with Windows PowerShell.
+// The fixture replaces Get-ScheduledTask only: no actual task is queried or mutated.
+func TestWindowsRecorderBackgroundTaskOwnership(t *testing.T) {
+	if runtime.GOOS != "windows" {
+		t.Skip("requires native Windows PowerShell")
+	}
+	t.Setenv("APPDATA", t.TempDir())
+	t.Setenv("LOCALAPPDATA", t.TempDir())
+	for _, test := range []struct {
+		name, logon, level, sid, executable string
+		owned                               bool
+	}{
+		{"background", "S4U", "Limited", "current", "owned", true},
+		{"legacy", "Interactive", "Limited", "current", "owned", true},
+		{"password", "Password", "Limited", "current", "owned", false},
+		{"elevated", "S4U", "Highest", "current", "owned", false},
+		{"foreign", "S4U", "Limited", "foreign", "owned", false},
+		{"wrong-action", "S4U", "Limited", "current", "other", false},
+	} {
+		t.Run(test.name, func(t *testing.T) {
+			prefix := fmt.Sprintf("$fixtureLogon='%s'; $fixtureLevel='%s'; $fixtureSid='%s'; $fixtureExecutable='%s'; $action='status'\n", test.logon, test.level, test.sid, test.executable)
+			prefix += `
+function Get-ScheduledTask {
+    [CmdletBinding()] param([string]$TaskName,[string]$TaskPath)
+    if ($TaskName -ne 'Zashboard Runtime Recorder' -or $TaskPath -ne '\') { throw 'Unexpected task' }
+    $currentSid = [Security.Principal.WindowsIdentity]::GetCurrent().User.Value
+    $id = if ($fixtureSid -eq 'current') { $currentSid } elseif ($currentSid -eq 'S-1-5-18') { 'S-1-5-19' } else { 'S-1-5-18' }
+    $exe = if ($fixtureExecutable -eq 'owned') { Join-Path $env:LOCALAPPDATA 'zashboard-recorder\zashboard-recorder.exe' } else { 'foreign.exe' }
+    $conf = Join-Path $env:APPDATA 'zashboard-recorder\config.json'
+    [PSCustomObject]@{
+        Principal=[PSCustomObject]@{UserId=$id; LogonType=$fixtureLogon; RunLevel=$fixtureLevel}
+        Actions=@([PSCustomObject]@{Execute=$exe; Arguments=('serve --config "' + $conf + '"')})
+        State='Ready'
+    }
+}
+`
+			units := utf16.Encode([]rune(prefix + windowsRecorderServiceScript))
+			encoded := make([]byte, 0, len(units)*2)
+			for _, r := range units {
+				encoded = binary.LittleEndian.AppendUint16(encoded, r)
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+			defer cancel()
+			out, err := exec.CommandContext(ctx, "powershell.exe", "-NoProfile", "-NonInteractive", "-EncodedCommand", base64.StdEncoding.EncodeToString(encoded)).CombinedOutput()
+			if err != nil {
+				t.Fatalf("ownership fixture: %v: %s", err, out)
+			}
+			var observed struct {
+				Owned bool
+				Code  string
+			}
+			if err := json.Unmarshal(out, &observed); err != nil {
+				t.Fatalf("fixture result: %v: %s", err, out)
+			}
+			wantCode := "ownership"
+			if test.owned {
+				wantCode = "ok"
+			}
+			if observed.Owned != test.owned || observed.Code != wantCode {
+				t.Fatalf("ownership: %+v, expected owned=%v code=%s", observed, test.owned, wantCode)
+			}
+		})
 	}
 }
