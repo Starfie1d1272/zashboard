@@ -4,6 +4,8 @@
 
 ## 选择安装包
 
+Full 是内置无字体版面板的原生 CLI（约 12–13 MB）；Lite 是独立静态面板，无需 CLI 或记录器。开发候选通过 Actions 的 `dashboard` 产物提供；正式版本以 Releases 实际包含的构件为准。
+
 | 文件 | 适用场景 |
 | --- | --- |
 | `dist.zip` | 默认选择，内置 Fira Sans、MiSans、苹方和更纱黑体 |
@@ -11,6 +13,20 @@
 | `dist-cdn-fonts.zip` | 与原版集成兼容的 CDN 字体构建，字体从 unpkg.com 加载 |
 
 三份构建都包含 3D 地球、主题、移动端布局和 PWA。建议使用 Chrome 111、Firefox 128、Safari 16.4 或更高版本。
+
+### Full 安装
+
+| 系统 | 构件名称 |
+| --- | --- |
+| Windows | `zashboard-full-windows-amd64.exe` / `zashboard-full-windows-arm64.exe` |
+| macOS | `zashboard-full-darwin-arm64`（Apple 芯片）/ `zashboard-full-darwin-amd64`（Intel） |
+| Linux | `zashboard-full-linux-amd64` / `zashboard-full-linux-arm64` |
+
+从同一构建下载构件、`SHA256SUMS` 和 `artifacts.json`，在改名前用 `sha256sum 文件名`（Linux）、`shasum -a 256 文件名`（macOS）或 `Get-FileHash 文件名 -Algorithm SHA256`（PowerShell）核对哈希。将文件改名为 `zashboard`（Windows 为 `zashboard.exe`），放入自己的 PATH 目录（macOS/Linux 可用 `~/.local/bin`，Windows 使用用户 PATH 下的目录）；macOS/Linux 用 `chmod +x zashboard` 添加执行权限。
+
+运行 `zashboard --json version` 核对版本、commit 和 Full 类型；用 `zashboard --json capabilities --local` 查看命令，再按[CLI 指南](../cli/README.md)连接已有内核。需要面板时使用 `zashboard --profile local ui serve`，或用 `zashboard ui export 目录` 导出同源静态文件。CLI 状态存放于 Linux 的 `$XDG_CONFIG_HOME/zashboard/cli`（默认 `~/.config/zashboard/cli`）、macOS 的 `~/Library/Application Support/zashboard/cli`、Windows 的 `%LOCALAPPDATA%\zashboard\cli`。
+
+首发接口基线为 Mihomo Stable v1.19.36；旧版本及 Smart 的具体操作依内核响应和 capabilities 判断。运行历史持续采集需要可选 Recorder；持久/临时域名路由需要已配置对应能力的 Mihomo Native。Lite 的原有下载及更新地址保持不变。
 
 ## 由 Mihomo 托管
 

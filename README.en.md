@@ -9,9 +9,9 @@
   <a href="https://github.com/Starfie1d1272/mihomo-native"><img src="https://img.shields.io/badge/pairs%20with-Mihomo%20Native-ea580c?style=flat-square" alt="Pairs with Mihomo Native"></a>
 </p>
 
-[简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
+[简体中文](README.md) · [Releases](https://github.com/Starfie1d1272/zashboard/releases) · [CLI Guide](cli/README.md) · [Builds](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml)
 
-Zashboard is a lightweight web dashboard for [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). Serve the static files directly from your core to switch proxies, inspect connections and troubleshoot routing on desktop or mobile, with runtime history that provides evidence for agent-assisted analysis.
+Zashboard is a management client for people and agents using [Mihomo](https://github.com/MetaCubeX/mihomo) and [Mihomo Smart](https://github.com/vernesong/mihomo). The native CLI manages the controller directly, and the same web dashboard can be served on demand by the CLI or hosted independently as static files.
 
 Used daily with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) (desktop/gateway) and [Cexing](https://github.com/Starfie1d1272/Cexing) (HarmonyOS).
 
@@ -27,7 +27,12 @@ Used daily with [Mihomo Native](https://github.com/Starfie1d1272/mihomo-native) 
 
 ## Quick start
 
-Download `dist.zip` from [Releases](https://github.com/Starfie1d1272/zashboard/releases). For a development build, download the `dashboard` artifact from a successful [workflow run](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) and extract the inner archive. Choose `dist-no-fonts.zip` to use locally installed fonts.
+- **Full**: native CLI with the bundled no-fonts dashboard, available on demand via `zashboard ui serve` or export. See the [installation and command guide](cli/README.md).
+- **Lite**: standalone static dashboard for browsers, routers and Mihomo-hosted deployments. Follow the steps below.
+
+### Lite deployment
+
+Download `dist.zip` from [Releases](https://github.com/Starfie1d1272/zashboard/releases). For a development build, download the `dashboard` artifact from a [workflow run](https://github.com/Starfie1d1272/zashboard/actions/workflows/deploy.yml) with the artifact available and extract the inner archive. Choose `dist-no-fonts.zip` to use locally installed fonts.
 
 Copy the contents of `dist/` into `ui/` under your Mihomo configuration directory. Check that `ui/index.html` exists. Keep your existing controller address and secret if already configured.
 
