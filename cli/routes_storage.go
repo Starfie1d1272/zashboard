@@ -18,7 +18,10 @@ const (
 	routeReadOnly
 	routeRequests
 	routeOwnerRequest
+	routeConfig
 )
+
+var errRouteRequestPublished = errors.New("route request publication durability unknown")
 
 type routeFS struct {
 	path  string
@@ -191,6 +194,41 @@ func (f *routeFS) writeJSON(name string, value any, role routeRole) error {
 	}
 	return f.write(name, append(b, '\n'), role)
 }
+
+// Only Native's fixed active/staged config paths are considered. The privileged
+// reader never follows caller-selected paths, reads an unbounded config, or
+// returns its contents (which can contain subscription and Controller secrets).
+func (f *routeFS) verifyConfig(m routeManifest, staged bool) error {
+	name := "config.yaml"
+	if staged {
+		name += ".new"
+	}
+	path := filepath.Join(filepath.Dir(f.path), name)
+	info, e := os.Lstat(path)
+	if e != nil || !info.Mode().IsRegular() || info.Size() > bodyLimit || !routeCheckAccess(path, m.Owner, routeConfig, false) {
+		return errors.New("unsafe Native config")
+	}
+	h, e := os.Open(path)
+	if e != nil {
+		return e
+	}
+	defer h.Close()
+	opened, e := h.Stat()
+	if e != nil || !os.SameFile(info, opened) {
+		return errors.New("Native config changed")
+	}
+	b, e := io.ReadAll(io.LimitReader(h, bodyLimit+1))
+	if e != nil || len(b) > bodyLimit {
+		return errors.New("Native config limit")
+	}
+	after, e := h.Stat()
+	current, ce := os.Lstat(path)
+	if e != nil || ce != nil || !os.SameFile(info, current) || after.Size() != info.Size() || !after.ModTime().Equal(info.ModTime()) || routeDigest(b) != m.RenderedConfigSHA256 {
+		return errors.New("Native config digest mismatch")
+	}
+	return nil
+}
+
 func (f *routeFS) readManifest() (routeManifest, error) {
 	var m routeManifest
 	b, e := f.read("manifest.json", routeManifestLimit, routeReadOnly)
@@ -396,8 +434,21 @@ func (f *routeFS) submit(r routeRequest) error {
 	if _, e = f.root.Lstat(dst); !errors.Is(e, os.ErrNotExist) {
 		return errors.New("request ID already exists")
 	}
-	if e = f.root.Rename(tmp, dst); e != nil {
+	if runtime.GOOS == "windows" {
+		// The underlying native replacement uses MoveFileEx WRITE_THROUGH.
+		// The destination is a freshly generated 128-bit owner request ID.
+		e = replaceState(f.native(tmp), f.native(dst))
+	} else {
+		e = f.root.Rename(tmp, dst)
+	}
+	if e != nil {
+		if _, observed := f.root.Lstat(dst); observed == nil {
+			return errRouteRequestPublished
+		}
 		return e
 	}
-	return routeSyncDirectory(f.native("requests"))
+	if e = routeSyncDirectory(f.native("requests")); e != nil {
+		return errRouteRequestPublished
+	}
+	return nil
 }

@@ -85,8 +85,11 @@ func (c *nativeRouteController) group(ctx context.Context, slot routeSlot) (rout
 	if e != nil {
 		return routeGroupState{}, e
 	}
-	if p.Type != "Selector" || p.Now == nil || p.All == nil || len(*p.All) == 0 || (*p.All)[0] != "REJECT" {
+	if p.Type != "Selector" || p.Now == nil || p.All == nil || len(*p.All) == 0 || (*p.All)[0] != "REJECT" || !slices.Contains(*p.All, *p.Now) || !routeName(*p.Now) {
 		return routeGroupState{}, unsupported("Managed route group does not expose the expected safe selector")
+	}
+	if c.client.token != "" && strings.Contains(*p.Now, c.client.token) {
+		return routeGroupState{}, unknown("invalid_response", "Controller returned an unsafe managed selector identity")
 	}
 	if slot.Provider == nil {
 		want := append([]string{"REJECT"}, slot.StaticNodes...)

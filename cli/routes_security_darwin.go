@@ -27,11 +27,7 @@ func routeCheckAncestors(path string) error {
 			return errors.New("invalid native route ancestor")
 		}
 		uid, ok := unixOwner(info)
-		st, statOK := info.Sys().(*syscall.Stat_t)
-		// macOS system Application Support may be root:admin, with group
-		// write permitted to actual administrators. No arbitrary user group.
-		unsafeWrite := info.Mode().Perm()&0002 != 0 || info.Mode().Perm()&0020 != 0 && (!statOK || (st.Gid != 0 && st.Gid != 80))
-		if !ok || uid != 0 || unsafeWrite && info.Mode()&os.ModeSticky == 0 {
+		if !ok || uid != 0 || info.Mode().Perm()&0022 != 0 || !darwinAncestorACL(d) {
 			return errors.New("untrusted native route ancestor")
 		}
 		if d == filepath.Dir(d) {
@@ -39,6 +35,41 @@ func routeCheckAncestors(path string) error {
 		}
 	}
 	return nil
+}
+
+// Read the actual named ACL on every trusted ancestor, not only POSIX
+// mode bits (which do not encode extended macOS ACL write grants).
+// Unknown ACEs/permissions fail closed; only root ownership and read/traverse
+// allow entries are accepted. Native provisioner applies the same boundary.
+func darwinAncestorACL(path string) bool {
+	data, e := exec.Command("/bin/ls", "-lde", path).Output()
+	if e != nil || len(data) > 8192 {
+		return false
+	}
+	for _, line := range strings.Split(string(data), "\n")[1:] {
+		fields := strings.Fields(line)
+		if len(fields) == 0 {
+			continue
+		}
+		if len(fields) > 3 && fields[2] == "inherited" {
+			fields = append(fields[:2], fields[3:]...)
+		}
+		if len(fields) < 4 || !strings.HasSuffix(fields[0], ":") {
+			return false
+		}
+		if fields[2] == "deny" {
+			continue
+		}
+		if fields[2] != "allow" {
+			return false
+		}
+		for _, right := range strings.Split(strings.Join(fields[3:], ","), ",") {
+			if !oneOf(right, "read", "list", "search", "execute", "readattr", "readextattr", "readsecurity", "file_inherit", "directory_inherit", "only_inherit", "limit_inherit", "inherited") {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // macOS Native creates named ACLs using /bin/chmod, whose exact ACEs are
@@ -102,7 +133,7 @@ func routeCheckAccess(path, owner string, role routeRole, dir bool) bool {
 				return false
 			}
 		}
-		if role == routeReadOnly && !dir && !permissions["read"] {
+		if (role == routeReadOnly || role == routeConfig) && !dir && !permissions["read"] {
 			return false
 		}
 		if (role == routeRootDirectory || role == routeReadOnly && dir || role == routeRequests) && !permissions["search"] && !permissions["execute"] {
@@ -112,7 +143,7 @@ func routeCheckAccess(path, owner string, role routeRole, dir bool) bool {
 			return false
 		}
 	}
-	return role == routePrivate || owner == "0" || owner == "" && role == routeReadOnly || seen
+	return role == routePrivate || role == routeConfig || owner == "0" || owner == "" && role == routeReadOnly || seen
 }
 func routePrepareFile(h *os.File, _ string, _ string, _ routeRole) error { return h.Chmod(0600) }
 func routeSyncDirectory(dir string) error {

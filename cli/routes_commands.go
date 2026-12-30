@@ -140,7 +140,14 @@ func (a *application) routesCommand(ctx context.Context, args []string) result {
 	if args[0] == "receipt" {
 		r, err := native.readReceipt(receiptID)
 		if errors.Is(err, os.ErrNotExist) {
-			return routeAccepted(op, m.Device, receiptID)
+			if pending, readErr := native.readState(m); readErr == nil && pending.Pending != nil && pending.Pending.RequestID == receiptID {
+				return routeAccepted(op, m.Device, receiptID)
+			}
+			name := "requests/req-" + receiptID + ".json"
+			if info, readErr := native.root.Lstat(name); readErr == nil && info.Mode().IsRegular() && routeCheckAccess(native.native(name), m.Owner, routeOwnerRequest, false) {
+				return routeAccepted(op, m.Device, receiptID)
+			}
+			return routeSubmissionUnknown(op, m.Device, receiptID, "No verified receipt exists yet; the request may be processing or unknown")
 		}
 		if err != nil || r.Device != m.Device {
 			return routeCommandFailure(op, err)
@@ -158,6 +165,9 @@ func (a *application) routesCommand(ctx context.Context, args []string) result {
 	}
 	request.RequestID = id
 	if err = native.submit(request); err != nil {
+		if errors.Is(err, errRouteRequestPublished) {
+			return routeSubmissionUnknown(op, m.Device, id, "Request may have been queued; inspect its receipt before retrying")
+		}
 		return failed(op, m.Device, failure("route_request_unavailable", "Cannot safely submit the managed route request"))
 	}
 	deadline := time.NewTimer(a.timeout)
@@ -170,7 +180,7 @@ func (a *application) routesCommand(ctx context.Context, args []string) result {
 			return routeReceiptResult(op, r)
 		}
 		if err != nil && !errors.Is(err, os.ErrNotExist) {
-			return failed(op, m.Device, unknown("route_receipt_unreadable", "Request was submitted, but its outcome receipt could not be verified"))
+			return routeSubmissionUnknown(op, m.Device, id, "Request was submitted, but its outcome receipt could not be verified")
 		}
 		select {
 		case <-ctx.Done():
@@ -180,6 +190,11 @@ func (a *application) routesCommand(ctx context.Context, args []string) result {
 		case <-tick.C:
 		}
 	}
+}
+func routeSubmissionUnknown(op, device, id, message string) result {
+	r := failed(op, device, unknown("route_receipt_unknown", message+"; request ID "+id))
+	r.Data = map[string]any{"requestId": id, "device": device, "trafficVerified": false}
+	return r
 }
 func routeAccepted(op, device, id string) result {
 	return result{Operation: op, Profile: device, State: "accepted", Data: map[string]any{"requestId": id, "device": device, "trafficVerified": false}, human: fmt.Sprintf("Native request %s queued; use routes receipt %s to read its outcome.", id, id)}
@@ -275,6 +290,9 @@ func (a *application) routeProvision(op string, args []string) result {
 		return failed(op, "", failure("route_manifest_invalid", "Native route manifest violates the managed slot contract"))
 	}
 	m.Owner = *owner
+	if e = native.verifyConfig(m, true); e != nil {
+		return failed(op, m.Device, failure("route_config_mismatch", "Protected config.yaml.new does not match the Native route manifest; stage the matching rendered candidate before provisioning"))
+	}
 	state := newRouteState(m.Device)
 	old, err := native.readManifest()
 	if err == nil {
@@ -391,6 +409,31 @@ func routePendingVerified(s routeState, p routePending) bool {
 	return true
 }
 
+// A target may disappear after the request preflight. A verified empty local
+// payload and observed zero provider count are enough to terminate the request
+// as suspended, without pretending that its desired route was applied.
+func routePendingSafelySuspended(s routeState, p routePending) bool {
+	if p.Operation != "add" || p.Slot == "" {
+		return false
+	}
+	o, ok := s.Observed[p.Slot]
+	if !ok || o.Generation != s.Generation || !oneOf(o.State, "unknown", "pending") || o.Phase != "select" || o.RuleCount == nil || *o.RuleCount != 0 || o.FileSHA256 != routeDigest(routePayload(nil)) {
+		return false
+	}
+	if p.PreviousSlot != "" {
+		old, ok := s.Observed[p.PreviousSlot]
+		if !ok || old.Generation != s.Generation || !oneOf(old.State, "verified", "empty") {
+			return false
+		}
+	}
+	for _, lease := range s.Leases {
+		if lease.Domain == p.Domain && lease.Match == p.Match {
+			return true
+		}
+	}
+	return false
+}
+
 func routeCompletePending(native *routeFS, engine routeEngine, s *routeState, m routeManifest, ctx context.Context) *commandError {
 	p := s.Pending
 	if p == nil {
@@ -417,6 +460,22 @@ func routeCompletePending(native *routeFS, engine routeEngine, s *routeState, m 
 		}
 		_ = native.removeClaim(p.RequestID)
 		return nil
+	}
+	if routePendingSafelySuspended(*s, *p) {
+		slot, _ := m.slot(p.Slot)
+		empty, err := native.readSlot(slot)
+		if err == nil && routeDigest(empty) == routeDigest(routePayload(nil)) {
+			suspended := failure("route_target_suspended", "Requested route target is unavailable; the provider is verified empty. The desired inactive lease can be removed or reconciled when the target returns")
+			if native.writeReceipt(routeReceiptFor(*s, *p, "failed", suspended)) != nil {
+				return unknown("route_receipt_unavailable", "Cannot publish suspended route receipt")
+			}
+			s.Pending = nil
+			if native.saveState(*s) != nil {
+				return unknown("route_state_unavailable", "Cannot persist suspended route")
+			}
+			_ = native.removeClaim(p.RequestID)
+			return nil
+		}
 	}
 	// A pending add may expire during an outage. Once the expired slot is
 	// verified empty or restored to remaining leases, finish as expired.
@@ -474,6 +533,15 @@ func (a *application) routeReconcile(ctx context.Context, op string, args []stri
 	state, err := native.readState(m)
 	if err != nil {
 		return routeCommandFailure(op, err)
+	}
+	configErr := native.verifyConfig(m, false)
+	// Only prestart/offline clearing can use the verified staged candidate;
+	// no live Controller mutation is allowed without the active file binding.
+	if configErr != nil && *offline {
+		configErr = native.verifyConfig(m, true)
+	}
+	if configErr != nil {
+		return failed(op, m.Device, failure("route_config_mismatch", "Active Native config does not match the provisioned route manifest; reprovision the matching rendered configuration"))
 	}
 	now := time.Now().UTC()
 	var expiredSlots []string

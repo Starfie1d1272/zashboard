@@ -124,7 +124,7 @@ func routeFixtureFiles(t *testing.T, m routeManifest) *routeTestFiles {
 }
 
 type routeFakeController struct {
-	files               *routeTestFiles
+	files               routeEngineFiles
 	groups              map[string]routeGroupState
 	providers           map[string]routeRuleState
 	calls               []string

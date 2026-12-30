@@ -69,6 +69,13 @@ func TestRouteNativeOwnerInboxLinux(t *testing.T) {
 	}
 	fixtureNamedACL(t, filepath.Join(root, "requests"), "system.posix_acl_access", owner, 7)
 	m := routeFixtureManifest()
+	candidate := []byte("fixture native config, cannot expose raw data\n")
+	m.RenderedConfigSHA256 = routeDigest(candidate)
+	for _, name := range []string{"config.yaml", "config.yaml.new"} {
+		if e = os.WriteFile(filepath.Join(base, name), candidate, 0600); e != nil {
+			t.Fatal(e)
+		}
+	}
 	sidecar := filepath.Join(root, "processing", "manifest.input")
 	data, _ := json.Marshal(m)
 	if e = os.WriteFile(sidecar, data, 0600); e != nil {
@@ -88,6 +95,25 @@ func TestRouteNativeOwnerInboxLinux(t *testing.T) {
 		t.Fatal(ce)
 	}
 	defer native.close()
+	if e = native.verifyConfig(m, false); e != nil {
+		t.Fatal(e)
+	}
+	// Matching staged bytes cannot authorize online mutations when active
+	// config has changed; offline accepts only the separately checked candidate.
+	if e = os.WriteFile(filepath.Join(base, "config.yaml"), []byte("different active config"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	if native.verifyConfig(m, false) == nil || native.verifyConfig(m, true) != nil {
+		t.Fatal("active/staged digest boundary failed")
+	}
+	var mismatchOut, mismatchErr bytes.Buffer
+	check := application{out: &mismatchOut, errout: &mismatchErr}
+	if code := check.run(context.Background(), []string{"--json", "routes", "reconcile", "--native-root", root, "--online"}); code == 0 || !strings.Contains(mismatchOut.String(), "route_config_mismatch") {
+		t.Fatalf("online mismatched config was not rejected: %s %s", mismatchOut.String(), mismatchErr.String())
+	}
+	if e = os.WriteFile(filepath.Join(base, "config.yaml"), candidate, 0600); e != nil {
+		t.Fatal(e)
+	}
 	lock, e := native.lock()
 	if e != nil {
 		t.Fatal(e)
@@ -156,13 +182,51 @@ func TestRouteNativeOwnerInboxLinux(t *testing.T) {
 	if e = native.saveState(state); e != nil {
 		t.Fatal(e)
 	}
-	receipt := routeReceiptFor(state, *state.Pending, "verified", nil)
-	if e = native.writeReceipt(receipt); e != nil {
+	// Preflight initially selected a valid target, but it disappears before
+	// publication. Verified empty runtime/provider file must terminate the
+	// request as suspended and let the ordinary owner remove the lease.
+	ctrl := &routeFakeController{files: native, groups: map[string]routeGroupState{}, providers: map[string]routeRuleState{}}
+	for _, slot := range m.Slots {
+		ctrl.groups[slot.ID] = routeGroupState{"REJECT", []string{"REJECT"}}
+		ctrl.providers[slot.ID] = routeRuleState{}
+	}
+	engine := routeEngine{files: native, controller: ctrl}
+	if ce = routeCompletePending(native, engine, &state, m, context.Background()); ce != nil || state.Pending != nil || len(state.Leases) != 1 {
+		t.Fatalf("suspension left blocking pending state: %v %+v", ce, state)
+	}
+	got := child("failed", id)
+	if got.State != "failed" || got.Error == nil || got.Error.Code != "route_target_suspended" {
+		t.Fatalf("terminal suspended receipt: %+v", got)
+	}
+	removed := child("remove", "")
+	if removed.State != "accepted" {
+		t.Fatalf("owner remove: %+v", removed)
+	}
+	removeID := removed.Data.(map[string]any)["requestId"].(string)
+	b, e = native.claim(removeID)
+	if e != nil {
 		t.Fatal(e)
 	}
-	got := child("receipt", id)
-	if got.State != "verified" {
-		t.Fatalf("owner receipt: %+v", got)
+	remove, e := parseRouteRequest(b, m.Device, removeID, time.Now().UTC())
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, ce = state.plan(m, remove); ce != nil {
+		t.Fatal(ce)
+	}
+	if e = native.saveState(state); e != nil {
+		t.Fatal(e)
+	}
+	if ce = routeCompletePending(native, engine, &state, m, context.Background()); ce != nil || state.Pending != nil || len(state.Leases) != 0 {
+		t.Fatalf("remove after suspension: %v %+v", ce, state)
+	}
+	if got = child("receipt", removeID); got.State != "verified" {
+		t.Fatalf("owner remove receipt: %+v", got)
+	}
+
+	missing := child("unknown", strings.Repeat("f", 32))
+	if missing.State != "unknown" {
+		t.Fatalf("unseen receipt falsely accepted: %+v", missing)
 	}
 	// A user-created symlink to credential input isn't claimed or read.
 	bad := strings.Repeat("d", 32)
@@ -197,7 +261,9 @@ func TestRouteOwnerChild(t *testing.T) {
 	switch mode {
 	case "submit":
 		args = []string{"--json", "--timeout", "100ms", "routes", "add", "owner-fixture.invalid", "--match", "exact", "--node", "DIRECT", "--ttl", "1h", "--native-root", root}
-	case "receipt":
+	case "remove":
+		args = []string{"--json", "--timeout", "100ms", "routes", "remove", "owner-fixture.invalid", "--match", "exact", "--native-root", root}
+	case "receipt", "unknown", "failed":
 		args = []string{"--json", "routes", "receipt", id, "--native-root", root}
 	case "link":
 		if e := os.Symlink(filepath.Join(root, "controller-token"), filepath.Join(root, "requests", "req-"+id+".json")); e != nil {
@@ -208,7 +274,14 @@ func TestRouteOwnerChild(t *testing.T) {
 	default:
 		t.Fatal("unknown fixture child mode")
 	}
-	if code := a.run(context.Background(), args); code != 0 {
+	wantCode := 0
+	if mode == "unknown" {
+		wantCode = 4
+	}
+	if mode == "failed" {
+		wantCode = 1
+	}
+	if code := a.run(context.Background(), args); code != wantCode {
 		t.Fatalf("owner command %d: %s %s", code, out.String(), errout.String())
 	}
 	fmt.Printf("ROUTE_JSON:%s", out.String())

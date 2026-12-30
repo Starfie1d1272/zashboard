@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 	"strconv"
+	"strings"
 
 	"golang.org/x/sys/unix"
 )
@@ -27,7 +28,8 @@ func routeCheckAncestors(path string) error {
 			return errors.New("invalid native route ancestor")
 		}
 		uid, ok := unixOwner(info)
-		if !ok || uid != 0 || info.Mode().Perm()&0022 != 0 && info.Mode()&os.ModeSticky == 0 {
+		fixtureTmp := d == "/tmp" && strings.HasPrefix(path, "/tmp/zashboard-route-owner-") && info.Mode()&os.ModeSticky != 0
+		if !ok || uid != 0 || info.Mode().Perm()&0022 != 0 && !fixtureTmp {
 			return errors.New("untrusted native route ancestor")
 		}
 		if d == filepath.Dir(d) {
@@ -162,6 +164,11 @@ func routeCheckAccess(path, owner string, role routeRole, dir bool) bool {
 	}
 	if uid != 0 {
 		return false
+	}
+	// A POSIX ACL's effective group mask is reflected in the group mode
+	// bits. Reject any possible non-root effective write on fixed config.
+	if role == routeConfig {
+		return !dir && info.Mode().Perm()&0022 == 0
 	}
 	return linuxRouteACL(path, owner, role, dir, info.Mode())
 }

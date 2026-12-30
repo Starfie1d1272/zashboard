@@ -166,7 +166,7 @@ func routeCheckAccess(path, owner string, role routeRole, dir bool) bool {
 			seen = true
 		}
 	}
-	return role == routePrivate || bound != nil && routeAdminSID(bound) || seen
+	return role == routePrivate || role == routeConfig || bound != nil && routeAdminSID(bound) || seen
 }
 func routePrepareFile(h *os.File, path, owner string, role routeRole) error {
 	if role == routeOwnerRequest {
