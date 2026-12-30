@@ -196,6 +196,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   groups / nodes                        Inspect and change policy selections
   test / providers                      Probe or manage named resources
   rules / connections                   Inspect and control runtime policy
+  routes add|list|remove|receipt         Local Native managed domain routes
   traffic / memory / logs               Watch bounded runtime streams
   config / dns / cache                  Read and manage runtime configuration
   network ip|latency|request|download   Host diagnostics and isolated node HTTP requests
@@ -213,7 +214,7 @@ Use zashboard COMMAND --help for arguments.`
 var help = map[string]string{
 	"history": historyHelp,
 	"groups":  groupsHelp, "nodes": nodesHelp, "test": testHelp, "providers": providersHelp,
-	"rules": rulesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
+	"rules": rulesHelp, "routes": routesHelp, "connections": connectionsHelp, "traffic": trafficHelp,
 	"memory": memoryHelp, "logs": logsHelp, "config": configHelp, "dns": dnsHelp,
 	"cache": cacheHelp, "geo": geoHelp, "core": coreHelp, "ui": uiHelp, "network": networkHelp,
 	"smart": smartWeightsHelp + "\n" + smartMaintenanceHelp,
@@ -237,7 +238,7 @@ zashboard feedback export [--json]
 zashboard feedback clear --yes
 
 Domains: profile, status, capabilities, groups, nodes, test, providers, connections,
-         rules, config, logs, traffic, memory, dns, cache, geo, core, smart, history, ui, network, feedback, other.
+         rules, routes, config, logs, traffic, memory, dns, cache, geo, core, smart, history, ui, network, feedback, other.
 States: verified, failed, unsupported, unknown, accepted, partial.
 Feedback stays local, never auto-uploads, and expires after 30 days. Review exports before sharing.`,
 	"version": "zashboard [--json] version",
@@ -290,6 +291,8 @@ func (a *application) dispatch(ctx context.Context, args []string) result {
 		return a.providersCommand(ctx, args[1:])
 	case "rules":
 		return a.rulesCommand(ctx, args[1:])
+	case "routes":
+		return a.routesCommand(ctx, args[1:])
 	case "connections":
 		return a.connectionsCommand(ctx, args[1:])
 	case "traffic", "memory", "logs":
