@@ -1,4 +1,5 @@
 import { cliBootstrap } from '@/assembly/cli-bootstrap'
+import { startPwaUpdates } from '@/assembly/pwa-update'
 import '@/helper/dayjs'
 import 'tippy.js/animations/scale.css'
 import 'tippy.js/dist/tippy.css'
@@ -45,4 +46,5 @@ if (cliBootstrap) {
   })
 } else {
   mount()
+  void startPwaUpdates()
 }

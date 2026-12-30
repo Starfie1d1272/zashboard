@@ -240,6 +240,7 @@
 </template>
 
 <script setup lang="ts">
+import { refreshDashboard } from '@/assembly/pwa-update'
 import { backendProbe } from '@/assembly/version'
 import BackendStatusDot from '@/components/common/BackendStatusDot.vue'
 import CtrlsBar from '@/components/common/CtrlsBar.vue'
@@ -407,11 +408,7 @@ const openSetting = async (category: SETTINGS_MENU_KEY, settingKey: string) => {
   await revealSetting(settingKey)
 }
 
-const refreshPages = async () => {
-  const registrations = await navigator.serviceWorker.getRegistrations()
-  for (const registration of registrations) registration.unregister()
-  window.location.reload()
-}
+const refreshPages = refreshDashboard
 
 watch(
   () => [route.query.section, route.query.setting, route.query.scrollTo, menuItems.value],

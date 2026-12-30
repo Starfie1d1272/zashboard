@@ -45,6 +45,10 @@ jobs:
           timeout 60s node test/recorder-persistence.mjs
           (cd recorder && go build -o "$RUNNER_TEMP/zashboard-recorder-fixture" .)
           ZASHBOARD_RECORDER_FIXTURE="$RUNNER_TEMP/zashboard-recorder-fixture" timeout 60s node test/recorder-managed-cli.mjs
+      - name: Verify active PWA updates between actual builds
+        run: |
+          pnpm build:firasans-only --outDir "$RUNNER_TEMP/zashboard-pwa-next"
+          timeout 90s node test/pwa-update.mjs dist "$RUNNER_TEMP/zashboard-pwa-next"
       - name: Verify Full CLI with the exact no-fonts Lite assets
         run: |
           python3 scripts/package_cli_assets.py dist cli/ui-assets.zip
