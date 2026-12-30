@@ -47,6 +47,25 @@ function Test-TaskAction($task) {
 if ($oldTask -and !(Test-TaskAction $oldTask)) {
   throw 'Existing task does not belong to this installer.'
 }
+# Restore the original principal while the task is disabled. Return a truthful
+# readback state, never permission to re-enable an unverified previous writer.
+function Restore-InteractiveTaskPrincipal($previousPrincipal) {
+  try {
+    Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Principal $previousPrincipal | Out-Null
+  } catch {
+    # A failed scheduler call may still have changed the task; verify readback.
+  }
+  try {
+    Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+    Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+    $restored = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+  } catch { return 'unconfirmed' }
+  if (!$restored -or $restored.State -ne 'Disabled') { return 'unconfirmed' }
+  if ((Test-TaskOwner $restored) -and (Test-TaskAction $restored) -and $restored.Principal.LogonType -eq 'Interactive') {
+    return 'restored'
+  }
+  return 'disabled'
+}
 if (!$NonInteractive) {
   $Controller = Read-Host 'Controller base URL (empty = keep current bindings)'
   if ($Controller) {
@@ -95,6 +114,8 @@ $previous = "$binary.rollback.$([guid]::NewGuid())"
 $installed = $false
 $disabled = $false
 $completed = $false
+$principalMigrationAttempted = $false
+$principalMigrationVerified = $false
 Copy-Item -LiteralPath $candidate -Destination $staged -Force
 if (Test-Path -LiteralPath $binary) { Copy-Item -LiteralPath $binary -Destination $previous }
 try {
@@ -106,6 +127,7 @@ try {
       # Migrate only the principal, preserving the existing action, triggers and settings.
       # S4U runs in a noninteractive session without storing an account password.
       $principal = New-ScheduledTaskPrincipal -UserId $owner.Name -LogonType S4U -RunLevel Limited
+      $principalMigrationAttempted = $true
       Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Principal $principal | Out-Null
       $migrated = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
       if ($migrated.State -ne 'Disabled') {
@@ -116,6 +138,7 @@ try {
       if (!(Test-TaskOwner $migrated) -or !(Test-TaskAction $migrated) -or $migrated.Principal.LogonType -ne 'S4U' -or $migrated.State -ne 'Disabled') {
         throw 'Recorder background task principal migration could not be verified.'
       }
+      $principalMigrationVerified = $true
     }
   }
   if (Test-Path -LiteralPath $binary) { [IO.File]::Replace($staged, $binary, [NullString]::Value) }
@@ -152,6 +175,18 @@ try {
     $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
     if ($installed) { [IO.File]::Replace($previous, $binary, [NullString]::Value); $installed = $false }
+    $principalRollback = 'restored'
+    if ($principalMigrationAttempted) {
+      $principalRollback = Restore-InteractiveTaskPrincipal $oldTask.Principal
+      if ($principalRollback -ne 'restored') {
+        $phase = if ($principalMigrationVerified) { 'background startup' } else { 'principal migration' }
+        if ($principalRollback -eq 'disabled') {
+          Write-Warning "Recorder $phase failed; previous principal could not be verified. Task remains disabled."
+        } else {
+          Write-Warning "Recorder $phase failed; previous principal and disabled state could not be confirmed. Inspect the task before restarting."
+        }
+      }
+    }
     # A signature read error is not permission to re-enable the old writer.
     $disabled = $false
     try { $compatible = (Get-JournalSignature) -eq $oldSignature } catch {
@@ -161,8 +196,12 @@ try {
     if (!$compatible) {
       # Do not re-enable the old task's repeat trigger on a changed format.
       $disabled = $false
-      Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
-    } else {
+      if ($principalRollback -eq 'unconfirmed') {
+        Write-Warning 'Journal format changed; do not restart the previous binary. Task disabled state could not be confirmed.'
+      } else {
+        Write-Warning 'Journal format changed; previous binary restored but task remains disabled. Reconcile retained history offline.'
+      }
+    } elseif ($principalRollback -eq 'restored') {
       Enable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
       $disabled = $false
       if ($wasRunning) { Start-ScheduledTask -TaskName $taskName -TaskPath '\' }
