@@ -5,6 +5,8 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/base64"
 	"encoding/hex"
 	"errors"
@@ -44,6 +46,7 @@ type requestResponse struct {
 	ObservedRoutes int               `json:"observedRoutes"`
 	Requests       int               `json:"requests"`
 	Status         int               `json:"httpStatus,omitempty"`
+	FailureKind    string            `json:"failureKind,omitempty"`
 	Headers        map[string]string `json:"headers,omitempty"`
 	Bytes          int64             `json:"bytes"`
 	SHA256         string            `json:"sha256,omitempty"`
@@ -334,6 +337,42 @@ func requestResponseHeaders(h http.Header) map[string]string {
 	return out
 }
 
+// Categorize only typed pre-response errors. Never serialize the error chain:
+// url.Error, proxy addresses and TLS details may contain private request data.
+func requestFailureKind(err error) string {
+	var dns *net.DNSError
+	var timer net.Error
+	var cert *tls.CertificateVerificationError
+	var unknownCA x509.UnknownAuthorityError
+	var hostname x509.HostnameError
+	var invalidCert x509.CertificateInvalidError
+	var record tls.RecordHeaderError
+	var alert tls.AlertError
+	var op *net.OpError
+	switch {
+	case errors.Is(err, context.Canceled):
+		return "canceled"
+	case errors.Is(err, context.DeadlineExceeded):
+		return "deadline"
+	case errors.As(err, &dns):
+		return "dns"
+	case errors.As(err, &timer) && timer.Timeout():
+		return "timeout"
+	case errors.As(err, &cert), errors.As(err, &unknownCA), errors.As(err, &hostname), errors.As(err, &invalidCert):
+		return "tls_certificate"
+	case errors.As(err, &record), errors.As(err, &alert):
+		return "tls"
+	case errors.As(err, &op) && op.Op == "dial":
+		// This reflects the observed transport dial, not an inferred remote
+		// proxy-server or target failure.
+		return "connect"
+	case errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return "eof"
+	default:
+		return "unknown"
+	}
+}
+
 func executePinnedHTTP(ctx context.Context, c *localRequestCore, method string, u *url.URL, follow bool, maxBytes int64, w io.Writer) (requestResponse, *commandError) {
 	r := requestResponse{Node: c.node, Scope: "isolated-local-mihomo", Target: u.Scheme + "://" + u.Host, Method: method, CoreVersion: c.version, RouteEvidence: "configured_pin_verified"}
 	for hop := 0; hop < 6; hop++ {
@@ -375,7 +414,8 @@ func executePinnedHTTP(ctx context.Context, c *localRequestCore, method string, 
 				r.RouteEvidence = "mismatch"
 				return r, failure("route_mismatch", "Observed a connection using a different node; no output published")
 			}
-			return r, unknown("request_failed", "The selected node's HTTP request did not complete; no alternate node was attempted")
+			r.FailureKind = requestFailureKind(e)
+			return r, unknown("request_failed", "The selected node's HTTP request did not complete ("+r.FailureKind+"); no alternate node was attempted")
 		}
 		r.Status = resp.StatusCode
 		r.Headers = requestResponseHeaders(resp.Header)
