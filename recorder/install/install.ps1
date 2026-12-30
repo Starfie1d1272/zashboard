@@ -25,20 +25,26 @@ if ($Update -and (!(Test-Path -LiteralPath $binary) -or !(Test-Path -LiteralPath
 $oldTask = Get-ScheduledTask -TaskName $taskName -TaskPath '\' -ErrorAction SilentlyContinue
 if ($Update -and !$oldTask) { throw 'Existing per-user Recorder task not found.' }
 if ($oldTask -and $oldTask.State -eq 'Disabled') { throw 'Existing Recorder task is disabled. Enable it explicitly before installing an active service.' }
-if ($oldTask) {
-  $owner = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+$owner = [System.Security.Principal.WindowsIdentity]::GetCurrent()
+function Test-TaskOwner($task) {
   try {
-    $taskOwner = if ($oldTask.Principal.UserId -match '^S-1-') {
-      [System.Security.Principal.SecurityIdentifier]::new($oldTask.Principal.UserId)
+    $taskOwner = if ($task.Principal.UserId -match '^S-1-') {
+      [System.Security.Principal.SecurityIdentifier]::new($task.Principal.UserId)
     } else {
-      [System.Security.Principal.NTAccount]::new($oldTask.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
+      [System.Security.Principal.NTAccount]::new($task.Principal.UserId).Translate([System.Security.Principal.SecurityIdentifier])
     }
-  } catch { throw 'Existing task principal cannot be verified.' }
-  if ($taskOwner.Value -ne $owner.User.Value -or $oldTask.Principal.LogonType -ne 'Interactive' -or $oldTask.Principal.RunLevel -ne 'Limited') {
-    throw 'Existing task principal is not the expected per-user limited interactive owner.'
-  }
+    return ($taskOwner.Value -eq $owner.User.Value -and
+      $task.Principal.LogonType -in @('Interactive','S4U') -and $task.Principal.RunLevel -eq 'Limited')
+  } catch { return $false }
 }
-if ($oldTask -and ($oldTask.Actions.Count -ne 1 -or $oldTask.Actions[0].Execute -ne $binary -or $oldTask.Actions[0].Arguments -ne ('serve --config "' + $config + '"'))) {
+if ($oldTask -and !(Test-TaskOwner $oldTask)) {
+  throw 'Existing task principal is not the expected per-user limited owner.'
+}
+function Test-TaskAction($task) {
+  return ($task.Actions.Count -eq 1 -and $task.Actions[0].Execute -eq $binary -and
+    $task.Actions[0].Arguments -eq ('serve --config "' + $config + '"'))
+}
+if ($oldTask -and !(Test-TaskAction $oldTask)) {
   throw 'Existing task does not belong to this installer.'
 }
 if (!$NonInteractive) {
@@ -96,6 +102,21 @@ try {
     Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
     $disabled = $true
     Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+    if ($oldTask.Principal.LogonType -eq 'Interactive') {
+      # Migrate only the principal, preserving the existing action, triggers and settings.
+      # S4U runs in a noninteractive session without storing an account password.
+      $principal = New-ScheduledTaskPrincipal -UserId $owner.Name -LogonType S4U -RunLevel Limited
+      Set-ScheduledTask -TaskName $taskName -TaskPath '\' -Principal $principal | Out-Null
+      $migrated = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+      if ($migrated.State -ne 'Disabled') {
+        Disable-ScheduledTask -TaskName $taskName -TaskPath '\' | Out-Null
+        Stop-ScheduledTask -TaskName $taskName -TaskPath '\'
+        $migrated = Get-ScheduledTask -TaskName $taskName -TaskPath '\'
+      }
+      if (!(Test-TaskOwner $migrated) -or !(Test-TaskAction $migrated) -or $migrated.Principal.LogonType -ne 'S4U' -or $migrated.State -ne 'Disabled') {
+        throw 'Recorder background task principal migration could not be verified.'
+      }
+    }
   }
   if (Test-Path -LiteralPath $binary) { [IO.File]::Replace($staged, $binary, [NullString]::Value) }
   else { Move-Item -LiteralPath $staged -Destination $binary }
@@ -109,7 +130,7 @@ try {
     $action = New-ScheduledTaskAction -Execute $binary -Argument ('serve --config "' + $config + '"')
     $logon = New-ScheduledTaskTrigger -AtLogOn -User $account
     $repeat = New-ScheduledTaskTrigger -Once -At (Get-Date).AddMinutes(5) -RepetitionInterval (New-TimeSpan -Minutes 5)
-    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType Interactive -RunLevel Limited
+    $principal = New-ScheduledTaskPrincipal -UserId $account -LogonType S4U -RunLevel Limited
     $settings = New-ScheduledTaskSettingsSet -ExecutionTimeLimit ([TimeSpan]::Zero) -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -MultipleInstances IgnoreNew -RestartCount 3 -RestartInterval (New-TimeSpan -Minutes 1) -StartWhenAvailable
     Register-ScheduledTask -TaskName $taskName -TaskPath '\' -Action $action -Trigger @($logon,$repeat) -Principal $principal -Settings $settings | Out-Null
   }
