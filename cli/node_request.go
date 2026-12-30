@@ -31,7 +31,7 @@ const nodeRequestHelp = `zashboard network request --node NAME --url URL [--meth
 zashboard network download --node NAME --url URL --output NEW_FILE [--provider NAME]
 Both: [--config LOCAL_PATH] [--mihomo LOCAL_BINARY] [--request-timeout 2m] [--max-bytes N] [--follow]
 
-Use an authorized local Mihomo Native configuration and its existing cached nodes. A temporary loopback-only core with one pinned outlet handles this request; no active Controller, default route, group selection, or service is changed. Remote profiles cannot supply node credentials. No subscription refresh, alternate node retry, or background service. Existing output files are never overwritten. GET/HEAD only; redirects require --follow and use the same isolated node. The result distinguishes an observed matching connection chain from a verified exclusive config pin.`
+Use an authorized local Mihomo Native configuration and its existing cached nodes. For provider nodes, use the exact effective name returned by zashboard providers proxies show PROVIDER on the local Controller, including any configured name prefix/suffix or rename. A raw cache name may differ. A temporary loopback-only core with one pinned outlet handles this request; no active Controller, default route, group selection, or service is changed. Remote profiles cannot supply node credentials. No subscription refresh, alternate node retry, or background service. Existing output files are never overwritten. GET/HEAD only; redirects require --follow and use the same isolated node. The result distinguishes an observed matching connection chain from a verified exclusive config pin.`
 
 type requestResponse struct {
 	Node           string            `json:"node"`
@@ -235,7 +235,7 @@ func startLocalRequestCore(ctx context.Context, dir, binary string, source selec
 					return c, nil
 				}
 				if ge == nil && group.All != nil && len(*group.All) > 0 && ((*group.All)[0] == "REJECT" || len(*group.All) > 1) {
-					return c, unknown("node_not_pinned", "The isolated selector did not resolve exactly the requested cached node")
+					return c, unknown("node_not_pinned", "The isolated selector did not resolve exactly the requested cached node. For a provider, verify the effective node name (including any rename) with zashboard providers proxies show PROVIDER on the local Controller; no target request was made")
 				}
 			}
 		}

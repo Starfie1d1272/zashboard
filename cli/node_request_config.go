@@ -199,7 +199,7 @@ func selectLocalNode(ctx context.Context, config, node, provider string) (select
 				provider = k
 			}
 		} else {
-			return out, unknown("provider_unresolved", "Cannot identify this cached node from the local Controller; supply --provider (no provider refresh will be made)")
+			return out, unknown("provider_unresolved", "Cannot identify this cached node from the local Controller. Use the exact effective member name from zashboard providers proxies show PROVIDER and supply --provider (no provider refresh will be made)")
 		}
 	}
 	p, _ := definitions[provider].(map[string]any)
