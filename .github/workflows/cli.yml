@@ -44,6 +44,20 @@ jobs:
       - name: Check native CLI and local transports
         working-directory: cli
         run: go vet ./... && go test ./...
+      - name: Verify managed Native route lifecycle and owner ACLs
+        if: matrix.goos == 'linux'
+        working-directory: cli
+        run: |
+          fixture="$RUNNER_TEMP/mihomo-route-fixture"
+          curl --fail --silent --show-error --location --retry 1 --max-time 60 \
+            https://github.com/MetaCubeX/mihomo/releases/download/v1.19.36/mihomo-linux-amd64-compatible-v1.19.36.gz \
+            --output "$fixture.gz"
+          echo "fd5dffb1d8b3a9428fc63b42dc31c7620165cb46a76e0fe313eb1d41ef4d0f69  $fixture.gz" | sha256sum --check --strict
+          gzip -d "$fixture.gz"
+          chmod 700 "$fixture"
+          ZASHBOARD_ROUTE_TEST_MIHOMO="$fixture" go test -run '^TestRouteLiveOfficial$' -count=1 -v .
+          go test -c -o "$RUNNER_TEMP/zashboard-route-owner.test" .
+          sudo "$RUNNER_TEMP/zashboard-route-owner.test" -test.run '^TestRouteNativeOwnerInboxLinux$' -test.v
       - name: Exercise the versioned executable
         run: |
           bin="$(mktemp -d)/zashboard"
