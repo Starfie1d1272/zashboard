@@ -18,6 +18,35 @@ const (
 	compactRawLimit         = 4 << 20
 )
 
+var errCompactPrefix = errors.New("compact journal row prefix differs from decoded kind")
+
+// Recorder's own JSON row order is id, backendId, kind, then payload. A
+// masked query can skip parsing the unrelated payloads in a verified sealed
+// block. Only a literal canonical prefix is recognized; escapes, rearranged
+// fields or other valid layouts fall back to ordinary JSON decoding. During
+// sealing (and index rebuild) every recognized prefix is checked against the
+// fully decoded kind, including legacy/custom rows with duplicate JSON keys.
+func compactPrefixKind(line []byte) (uint16, bool) {
+	for _, prefix := range []string{`{"id":"`, `","backendId":"`, `","kind":"`} {
+		if !bytes.HasPrefix(line, []byte(prefix)) {
+			return 0, false
+		}
+		line = line[len(prefix):]
+		end := bytes.IndexByte(line, '"')
+		if end < 0 || bytes.IndexByte(line[:end], '\\') >= 0 {
+			return 0, false
+		}
+		if prefix == `","kind":"` {
+			if end+1 >= len(line) || line[end+1] != ',' {
+				return 0, false
+			}
+			return kindBit(string(line[:end])), true
+		}
+		line = line[end:]
+	}
+	return 0, false
+}
+
 // Zstandard is used only for sealed blocks, never for the durable poll
 // append. A block retains the original row bytes, including unknown fields,
 // numbers, physical order and duplicate revisions, without schema-specific
@@ -133,7 +162,7 @@ func (h *history) compactActive() error {
 	if e = flush(); e != nil {
 		return nil
 	}
-	// No write amplification for incompressible or near-equal candidates.
+	// Do not replace the original for incompressible or near-equal candidates.
 	if size >= h.size-h.size/20 {
 		return nil
 	}
@@ -149,6 +178,9 @@ func (h *history) compactActive() error {
 		}
 		verified.Write(data)
 		fm, e = indexFrame(fm, data, h.id, true, nil)
+		if errors.Is(e, errCompactPrefix) {
+			return nil // unusual legacy JSON is retained in its original frames
+		}
 		if e != nil {
 			return e
 		}

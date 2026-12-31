@@ -483,6 +483,8 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 	}
 	beforePage, beforeAggregate, beforeOverview := query(h)
 	start := time.Now()
+	var maxSeal time.Duration
+	var maxHeap uint64
 	for _, m := range h.segments {
 		path := segmentPath(h.segmentDir(), m.Seq)
 		_, fs, e := inspectSegment(path, id, m.Seq, m.Size, true)
@@ -493,14 +495,19 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 			fs[i].offset -= m.Seq * segmentStride
 		}
 		candidate := history{path: path, id: id, size: m.Size, budget: budget, frames: fs, legacySHA: h.legacySHA, seq: m.Seq}
+		sealStarted := time.Now()
 		if e = candidate.compactActive(); e != nil {
 			t.Fatal(e)
 		}
 		if e = writeSegmentIndex(path, describeSegment(m.Seq, candidate.size, m.Legacy, candidate.frames), candidate.frames); e != nil {
 			t.Fatal(e)
 		}
+		maxSeal = max(maxSeal, time.Since(sealStarted))
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		maxHeap = max(maxHeap, ms.HeapAlloc)
 	}
-	t.Logf("single-pass verified compaction=%s originalPhysicalBytes=%d retainedRows=%d", time.Since(start), end, count)
+	t.Logf("single-pass verified compaction=%s maxSealIncludingIndex=%s maxSealHeap=%d originalPhysicalBytes=%d retainedRows=%d", time.Since(start), maxSeal, maxHeap, end, count)
 	start = time.Now()
 	h, e = openHistory(dir, b, budget)
 	if e != nil {
@@ -516,7 +523,15 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 		beforePage["nextCursor"] != afterPage["nextCursor"] || !bytes.Equal(encoded(beforeAggregate), encoded(afterAggregate)) {
 		t.Fatal("historical page or aggregate changed")
 	}
-	// Overview can classify a bounded scan as incomplete on timeout. Log
-	// equivalence without treating wall-clock scheduling as data loss.
-	t.Logf("rawSHAAndCountEqual=true pageAndAggregateEqual=true overviewEqual=%t", bytes.Equal(encoded(beforeOverview), encoded(afterOverview)))
+	// Physical storage is expected to change; the actual observation and
+	// coverage results must not.
+	beforeCoverage, afterCoverage := beforeOverview["coverage"].(Data), afterOverview["coverage"].(Data)
+	t.Logf("overviewQueryLimited before=%v after=%v", beforeCoverage["queryLimited"], afterCoverage["queryLimited"])
+	delete(beforeCoverage, "retention")
+	delete(afterCoverage, "retention")
+	equal := bytes.Equal(encoded(beforeOverview), encoded(afterOverview))
+	t.Logf("rawSHAAndCountEqual=true pageAndAggregateEqual=true overviewEqual=%t", equal)
+	if !equal {
+		t.Fatal("overview observations or coverage changed")
+	}
 }

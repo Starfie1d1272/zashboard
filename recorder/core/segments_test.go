@@ -682,3 +682,46 @@ func TestCompactFrameBoundsAndCorruption(t *testing.T) {
 		t.Fatal("truncated frame not detected", e)
 	}
 }
+
+// A selective read of a compact block may skip the expensive payloads of
+// unrelated rows, but only after sealing has checked prefix semantics. A
+// noncanonical layout uses full decoding and physical ordinals never change.
+func TestCompactMaskedReadPreservesKindAndOrdinals(t *testing.T) {
+	ts := timestamp(time.Now())
+	h := history{id: "masked"}
+	conn := h.event("connection", ts, ts, "", Data{"future": "opaque"})
+	health := h.event("health", ts, ts, "", Data{"node": "n"})
+	noncanonical := fmt.Sprintf("{\"kind\":\"health\",\"backendId\":\"masked\",\"id\":\"custom\",\"at\":%q,\"observedAt\":%q,\"data\":{}}", ts, ts)
+	raw := append(append(append(encoded(conn), '\n'), []byte(noncanonical+"\n")...), append(encoded(health), '\n')...)
+	enc, e := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer enc.Close()
+	var buf bytes.Buffer
+	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, true, nil); e != nil {
+		t.Fatal(e)
+	}
+	var matches []int
+	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, false, func(v row) error {
+		if v.Kind == "health" {
+			matches = append(matches, v.ordinal)
+		}
+		return nil
+	}, kindBit("health")); e != nil || len(matches) != 2 || matches[0] != 1 || matches[1] != 2 {
+		t.Fatal("masked compact row offsets changed", matches, e)
+	}
+	// JSON permits a duplicate field; the decoder uses the last value. A
+	// conflicting recognized prefix is not eligible for compact publication.
+	raw = append(encoded(conn)[:len(encoded(conn))-1], []byte(",\"kind\":\"health\"}\n")...)
+	buf.Reset()
+	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
+		t.Fatal(e)
+	}
+	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, true, nil); e != errCompactPrefix {
+		t.Fatal("conflicting kind prefix was not rejected", e)
+	}
+}

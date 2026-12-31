@@ -22,9 +22,9 @@ func (s *journalScanBudget) check() error {
 	}
 	return s.ctx.Err()
 }
-func (s *journalScanBudget) readFrame(f io.ReaderAt, fm journalFrame, id string, visit func(row) error) (journalFrame, error) {
+func (s *journalScanBudget) readFrame(f io.ReaderAt, fm journalFrame, id string, visit func(row) error, masks ...uint16) (journalFrame, error) {
 	if s == nil {
-		return readFrame(f, fm.offset, fm.size, id, false, visit)
+		return readFrame(f, fm.offset, fm.size, id, false, visit, masks...)
 	}
 	if e := s.check(); e != nil {
 		return journalFrame{}, e
@@ -39,5 +39,5 @@ func (s *journalScanBudget) readFrame(f io.ReaderAt, fm journalFrame, id string,
 			return e
 		}
 		return visit(r)
-	})
+	}, masks...)
 }

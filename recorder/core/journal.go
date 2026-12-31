@@ -36,6 +36,7 @@ type journalFrame struct {
 	count                    int
 	bloom                    []uint64
 	duplicates               bool
+	compact                  bool
 }
 
 func kindBit(k string) uint16 {
@@ -182,6 +183,7 @@ func readFrameRaw(r io.ReaderAt, offset, remaining int64) (journalFrame, []byte,
 	}
 	encodedSize := binary.BigEndian.Uint32(hdr[:4])
 	compact := encodedSize&compactFrameFlag != 0
+	f.compact = compact
 	n, raw := int64(encodedSize&^compactFrameFlag), int64(binary.BigEndian.Uint32(hdr[4:8]))
 	limit := int64(frameRawLimit)
 	if compact {
@@ -221,15 +223,15 @@ func readFrameRaw(r io.ReaderAt, offset, remaining int64) (journalFrame, []byte,
 	return f, data, nil
 }
 
-func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error, masks ...uint16) (journalFrame, error) {
 	f, data, e := readFrameRaw(r, offset, remaining)
 	if e != nil {
 		return f, e
 	}
-	return indexFrame(f, data, id, buildIndex, visit)
+	return indexFrame(f, data, id, buildIndex, visit, masks...)
 }
 
-func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit func(row) error, masks ...uint16) (journalFrame, error) {
 	var local map[string]bool
 	if buildIndex {
 		f.bloom = make([]uint64, max(4, (len(data)/100*12+63)/64))
@@ -242,9 +244,22 @@ func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit f
 		}
 		line := data[:end+1]
 		data = data[end+1:]
+		prefixKind, prefixOK := uint16(0), false
+		if f.compact {
+			prefixKind, prefixOK = compactPrefixKind(line)
+			if !buildIndex && len(masks) > 0 && masks[0] != 0 && prefixOK && prefixKind&masks[0] == 0 {
+				// Sealing verifies the prefix kind against the decoded row.
+				// Noncanonical layouts always fall back to the full decoder.
+				f.count++
+				continue
+			}
+		}
 		v, e := parseRow(line, id)
 		if e != nil {
 			return f, e
+		}
+		if prefixOK && prefixKind != kindBit(v.Kind) {
+			return f, errCompactPrefix
 		}
 		v.frameOffset, v.ordinal = f.offset, f.count
 		if buildIndex {

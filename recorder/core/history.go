@@ -432,7 +432,7 @@ func (h *history) walkCanonicalBounded(frames []journalFrame, visit func(row) er
 				return nil
 			}
 			return visit(v)
-		}); e != nil {
+		}, masks...); e != nil {
 			return e
 		}
 	}
@@ -1023,7 +1023,7 @@ func (h *history) pageFile(f io.ReaderAt, from, to, kind, cursor string, limit i
 					more = true
 				}
 				return nil
-			})
+			}, mask)
 			if e != nil {
 				return nil, "", e
 			}
