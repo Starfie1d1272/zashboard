@@ -94,6 +94,7 @@ type history struct {
 	streams                       map[string]stream
 	pollAt, day                   string
 	oldestDropped, summaryDropped string
+	pendingSummary                string
 	storageError                  bool
 	secrets                       []string
 }
@@ -696,6 +697,14 @@ func (h *history) pruneConnections(ts string) {
 	}
 }
 func (h *history) commit(out []row, ts string) error {
+	// A previous pressure pass may have removed a segment but failed to
+	// publish its in-memory summary/sparse evidence.
+	if h.pendingSummary != "" {
+		h.summaryDropped = max(h.summaryDropped, h.pendingSummary)
+		if e := h.finishPressure(); e != nil {
+			return e
+		}
+	}
 	h.pruneConnections(ts)
 	if h.indexError != nil {
 		return h.indexError
@@ -706,13 +715,15 @@ func (h *history) commit(out []row, ts string) error {
 		return e
 	}
 	var batch []row
+	var rawBytes int64
 	dropped := map[string]int{}
 	seen := map[string]bool{}
 	for _, v := range out {
 		if seen[v.ID] || h.has(v) {
 			continue
 		}
-		if len(encoded(v))+1 > int(min(h.budget/3, int64(frameRawLimit))) {
+		rowBytes := len(encoded(v)) + 1
+		if rowBytes > int(min(h.budget/3, int64(frameRawLimit))) {
 			dropped[v.Kind]++
 			if v.Kind == "provider" {
 				name, _ := v.Data["provider"].(string)
@@ -724,6 +735,7 @@ func (h *history) commit(out []row, ts string) error {
 		}
 		seen[v.ID] = true
 		batch = append(batch, v)
+		rawBytes += int64(rowBytes)
 	}
 	if len(dropped) > 0 {
 		batch = append(batch, h.event("coverage", ts, ts, "coverage:journal", Data{"stream": "journal", "state": "partial", "reason": "record_size_limit", "omittedObservations": dropped}))
@@ -737,13 +749,19 @@ func (h *history) commit(out []row, ts string) error {
 		return nil
 	}
 	var payload bytes.Buffer
-	if _, e := appendRawBatch(&payload, batch); e != nil {
-		return e
+	// Limit the transient encoded batch before compression as well as the
+	// actual compressed tail. A single allowed frame can exceed the small
+	// storage profiles' roll target, but never the existing row ceiling.
+	rawLimit := max(int64(frameRawLimit), h.activeLimit())
+	compressedLimit := min(h.budget/2, h.activeLimit()-int64(journalHeaderSize))
+	if len(batch) <= 1 || rawBytes <= rawLimit {
+		if _, e := appendRawBatch(&payload, batch); e != nil {
+			return e
+		}
 	}
-	if int64(payload.Len()) > h.budget/2 && len(batch) > 1 {
-		// A large initial controller history must not permanently block
-		// later polls. Commit bounded sub-batches, each subject to ordinary
-		// pressure accounting and durable retention markers.
+	if len(batch) > 1 && (rawBytes > rawLimit || int64(payload.Len()) > compressedLimit) {
+		// Each sub-batch follows ordinary pressure accounting and durable
+		// retention. Do not append a multi-megabyte poll to an empty tail.
 		mid := len(batch) / 2
 		if e := h.commit(batch[:mid], ts); e != nil {
 			return e
@@ -771,7 +789,7 @@ func (h *history) commit(out []row, ts string) error {
 	}
 	h.day = ts[:10]
 	if payload.Len() == 0 {
-		return nil
+		return h.finishPressure()
 	}
 	f, e := os.OpenFile(h.path, os.O_RDWR, 0600)
 	if e != nil {
@@ -808,7 +826,7 @@ func (h *history) commit(out []row, ts string) error {
 	for _, v := range batch {
 		h.track(v, true)
 	}
-	return nil
+	return h.finishPressure()
 }
 
 func (h *history) state(out *[]row, kind, key, ts string, d Data) {

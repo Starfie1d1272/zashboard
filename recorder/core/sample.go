@@ -140,10 +140,7 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 		key := string(encoded([]string{name, providerName, target}))
 		v := h.event("health", at, ts, key, d)
 		if !h.has(v) {
-			cut := h.healthFloors[v.Key]
-			if cut == "" {
-				cut = h.oldestDropped
-			}
+			cut := max(h.healthFloors[v.Key], h.oldestDropped)
 			if cut != "" && at <= cut {
 				// Preserve the observed late sample and its stable ID; we
 				// cannot tell whether its original event was already rolled

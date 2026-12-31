@@ -3,6 +3,7 @@ package recorder
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -298,6 +299,14 @@ func TestPressureKeepsSparseEvidenceAndReportsUncertainLateHistory(t *testing.T)
 		if h.totalBytes() > 65536 {
 			t.Fatal("over cap")
 		}
+	}
+	raw, e := os.ReadFile(h.path + ".retention")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var mark retentionMark
+	if e = json.Unmarshal(raw, &mark); e != nil || mark.PendingSummary != "" || h.pendingSummary != "" {
+		t.Fatal("successful pressure left interruption marker", mark, e)
 	}
 	res, e := h.page("", "", "operation", "", 10, nil)
 	if e != nil || len(res["events"].([]Event)) != 1 {

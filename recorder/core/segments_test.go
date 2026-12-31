@@ -3,6 +3,7 @@ package recorder
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -71,8 +72,13 @@ func TestNinetyDaySegmentRetentionAndReopen(t *testing.T) {
 }
 
 func TestLegacyFrameMigrationInterruptedPublication(t *testing.T) {
-	dir := t.TempDir()
-	b := Backend{ID: "legacy-large"}
+	root := t.TempDir()
+	dir := filepath.Join(root, "history")
+	b := Backend{ID: "legacy-large", URL: "http://127.0.0.1:9090", Read: strings.Repeat("r", 32), Receipt: strings.Repeat("s", 32)}
+	config := filepath.Join(root, "config.json")
+	if e := save(config, Config{Version: 1, Listen: addr, Collector: "fixture", Interval: 30, Budget: 1 << 20, Backends: []Backend{b}}); e != nil {
+		t.Fatal(e)
+	}
 	h, e := openHistory(dir, b, 1<<20)
 	if e != nil {
 		t.Fatal(e)
@@ -149,6 +155,28 @@ func TestLegacyFrameMigrationInterruptedPublication(t *testing.T) {
 	}
 	if _, e = os.Stat(migrationMarker(h.path)); e != nil {
 		t.Fatal("missing recovery marker", e)
+	}
+	var report bytes.Buffer
+	if e = offlineCheckCommand([]string{"verify", "--config", config, "--id", b.ID}, &report); e != nil {
+		t.Fatal("verify during migration", e)
+	}
+	var result Data
+	if e = json.Unmarshal(report.Bytes(), &result); e != nil || result["rows"] != float64(302) {
+		t.Fatal("duplicate or lost offline rows", report.String(), e)
+	}
+	pendingExport := filepath.Join(root, "pending-export.jsonl")
+	if e = exportLegacyJournal(dir, b, pendingExport); e != nil {
+		t.Fatal("export during migration", e)
+	}
+	pendingBytes, e := os.ReadFile(pendingExport)
+	if e != nil || !bytes.Equal(pendingBytes, original.Bytes()) {
+		t.Fatal("duplicate or changed offline export", e)
+	}
+	if after, e = fileSHA(h.path); e != nil || after != sourceSHA {
+		t.Fatal("offline inspection changed source", e)
+	}
+	if _, e = os.Stat(migrationMarker(h.path)); e != nil {
+		t.Fatal("offline inspection changed generation", e)
 	}
 	h, e = openHistory(dir, b, 1<<20)
 	if e != nil {
@@ -301,5 +329,156 @@ func TestExpiredCanonicalOperationDoesNotResurrect(t *testing.T) {
 	r, e = h.page("", "", "controller", "", 10, nil)
 	if e != nil || len(r["events"].([]Event)) != 1 {
 		t.Fatal("unrelated retained evidence lost", r, e)
+	}
+}
+
+func TestSegmentPressureSupersedesLegacyHealthFloor(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "health-floor"}, 1<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	base := time.Now().UTC().Add(-time.Hour)
+	first := timestamp(base)
+	later := timestamp(base.Add(5 * time.Minute))
+	var rows []row
+	p := proxy{Name: "node", TestURL: "https://fixture.invalid/", History: []healthSample{{Time: later, Delay: 20}}}
+	h.proxy(&rows, p, "airport", later)
+	if len(rows) != 1 {
+		t.Fatal(rows)
+	}
+	health := rows[0]
+	summary := h.event("summary", first, first, "", Data{"healthFloors": map[string]string{health.Key: first}, "detailDroppedThrough": first})
+	var label strings.Builder
+	for j := 0; j < 600; j++ {
+		label.WriteString(digest(fmt.Sprint(j)))
+	}
+	filler := h.event("connection", first, first, "filler", Data{"host": label.String()})
+	if e = h.commit([]row{summary, filler}, first); e != nil {
+		t.Fatal(e)
+	}
+	if e = h.sealActive(); e != nil {
+		t.Fatal(e)
+	}
+	if e = h.commit([]row{health}, later); e != nil {
+		t.Fatal(e)
+	}
+	if e = h.sealActive(); e != nil {
+		t.Fatal(e)
+	}
+	incoming := h.budget - h.size - supportBytes(h.path) - 4096
+	if _, e = h.expireSegments(now(), incoming); e != nil {
+		t.Fatal(e)
+	}
+	if h.oldestDropped < later || h.healthFloors[health.Key] != first {
+		t.Fatal("fixture did not supersede old floor", h.oldestDropped, h.healthFloors)
+	}
+	rows = nil
+	h.proxy(&rows, p, "airport", now())
+	if len(rows) != 1 || rows[0].ID != health.ID || rows[0].Data["retentionUncertain"] != true {
+		t.Fatal("late replay counted as new", rows)
+	}
+	var roll dayRollup
+	roll.ingest(rows[0])
+	if len(roll.health) != 0 {
+		t.Fatal("uncertain replay contributed to rollup")
+	}
+}
+
+func TestLargePollRollsAtActiveTailLimit(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "large-poll"}, 64<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ts := now()
+	var rows []row
+	expected := map[string]bool{}
+	for i := 0; i < 1400; i++ {
+		var label strings.Builder
+		for j := 0; j < 300; j++ {
+			label.WriteString(digest(fmt.Sprintf("%d/%d", i, j)))
+		}
+		key := fmt.Sprintf("id-%d", i)
+		row := h.event("connection", ts, ts, "conn:"+key, Data{"connectionId": key, "host": label.String(), "upload": uint64(i), "download": uint64(1<<63) + uint64(i)})
+		rows = append(rows, row)
+		expected[row.ID] = true
+	}
+	var oldPayload bytes.Buffer
+	if _, e = appendRawBatch(&oldPayload, rows); e != nil {
+		t.Fatal(e)
+	}
+	oldBytes := oldPayload.Len()
+	if int64(oldBytes) <= h.activeLimit() {
+		t.Fatal("fixture not beyond active limit", oldBytes)
+	}
+	oldPayload = bytes.Buffer{}
+	if e = h.commit(rows, ts); e != nil {
+		t.Fatal(e)
+	}
+	if len(h.segments) == 0 || h.size > h.activeLimit() {
+		t.Fatal("large active tail", h.size, len(h.segments))
+	}
+	for _, m := range h.segments {
+		if m.Size > h.activeLimit() {
+			t.Fatal("large segment", m.Size)
+		}
+	}
+	cursor := ""
+	seen := map[string]bool{}
+	for {
+		p, e := h.page("", "", "connection", cursor, 1000, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for _, r := range p["events"].([]Event) {
+			if !expected[r.ID] || seen[r.ID] {
+				t.Fatal("unexpected or duplicate row", r.ID)
+			}
+			seen[r.ID] = true
+		}
+		cursor = p["nextCursor"].(string)
+		if cursor == "" {
+			break
+		}
+	}
+	if len(seen) != len(rows) {
+		t.Fatal("lost rows", len(seen))
+	}
+	t.Logf("one poll compressed=%d B; sealed=%d active=%d B; %d exact rows", oldBytes, len(h.segments), h.size, len(seen))
+}
+
+func TestPressureInterruptionIsDurablyVisible(t *testing.T) {
+	dir := t.TempDir()
+	b := Backend{ID: "pressure-interrupt"}
+	h, e := openHistory(dir, b, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	ts := now()
+	var rows []row
+	for i := 0; i < 20; i++ {
+		var label strings.Builder
+		for j := 0; j < 30; j++ {
+			label.WriteString(digest(fmt.Sprintf("%d-%d", i, j)))
+		}
+		rows = append(rows, h.event("connection", ts, ts, fmt.Sprint(i), Data{"connectionId": fmt.Sprint(i), "host": label.String()}))
+	}
+	if e = h.commit(rows, ts); e != nil {
+		t.Fatal(e)
+	}
+	if e = h.sealActive(); e != nil {
+		t.Fatal(e)
+	}
+	preserved, e := h.expireSegments(ts, h.budget-h.size-supportBytes(h.path)-2048)
+	if e != nil || len(preserved) == 0 || h.pendingSummary == "" {
+		t.Fatal("fixture did not create pending summary", e, len(preserved), h.pendingSummary)
+	}
+	// The process stops before append/sync; the in-memory preserved rows
+	// never reached disk. Reopen must disclose the potential summary loss.
+	again, e := openHistory(dir, b, 65536)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if again.summaryDropped < ts || again.oldestDropped < ts {
+		t.Fatal("interrupted loss not disclosed", again.summaryDropped, again.oldestDropped)
 	}
 }

@@ -365,7 +365,7 @@ func (h *history) snapshot(ctx context.Context) (*history, func(), error) {
 	if e != nil {
 		return nil, nil, e
 	}
-	v := &history{id: h.id, path: h.path, budget: h.budget, size: h.size, frames: append([]journalFrame(nil), h.frames...), segments: append([]segmentMeta(nil), h.segments...), seq: h.seq, legacyActive: h.legacyActive, oldestDropped: h.oldestDropped, summaryDropped: h.summaryDropped, storageError: h.storageError, pollAt: h.pollAt, streams: map[string]stream{}}
+	v := &history{id: h.id, path: h.path, budget: h.budget, size: h.size, frames: append([]journalFrame(nil), h.frames...), segments: append([]segmentMeta(nil), h.segments...), seq: h.seq, legacyActive: h.legacyActive, oldestDropped: h.oldestDropped, summaryDropped: max(h.summaryDropped, h.pendingSummary), storageError: h.storageError, pollAt: h.pollAt, streams: map[string]stream{}}
 	for k, s := range h.streams {
 		v.streams[k] = s
 	}
@@ -449,12 +449,29 @@ func (h *history) sealActive() error {
 
 type retentionMark struct {
 	Detail, Summary string
+	PendingSummary  string
 	Revisions       map[string]revisionFloor
 }
 
 func (h *history) saveRetention(mark retentionMark) error {
 	mark.Revisions = h.revisionFloors
+	mark.PendingSummary = h.pendingSummary
 	return atomicSegmentFile(h.path+".retention", func(w io.Writer) error { return json.NewEncoder(w).Encode(mark) })
+}
+
+// Clear the conservative interruption watermark only after the retained
+// evidence has been synced and indexed by the ordinary append path.
+func (h *history) finishPressure() error {
+	if h.pendingSummary == "" {
+		return nil
+	}
+	pending := h.pendingSummary
+	h.pendingSummary = ""
+	if e := h.saveRetention(retentionMark{Detail: h.oldestDropped, Summary: h.summaryDropped}); e != nil {
+		h.pendingSummary = pending
+		return e
+	}
+	return nil
 }
 func (h *history) loadRetention() error {
 	raw, e := os.ReadFile(h.path + ".retention")
@@ -469,7 +486,7 @@ func (h *history) loadRetention() error {
 		return e
 	}
 	h.oldestDropped = max(h.oldestDropped, m.Detail)
-	h.summaryDropped = max(h.summaryDropped, m.Summary)
+	h.summaryDropped = max(h.summaryDropped, m.Summary, m.PendingSummary)
 	h.revisionFloors = m.Revisions
 	return nil
 }
@@ -663,7 +680,12 @@ func (h *history) expireSegments(ts string, incoming int64) ([]row, error) {
 		if aged && s.Kinds&kindBit("summary") != 0 {
 			mark.Summary = max(mark.Summary, s.Max)
 		}
+		priorPending := h.pendingSummary
+		if !aged {
+			h.pendingSummary = max(h.pendingSummary, s.Max)
+		}
 		if e := h.saveRetention(mark); e != nil {
+			h.pendingSummary = priorPending
 			return nil, e
 		}
 		if e := os.Remove(segmentPath(h.segmentDir(), s.Seq)); e != nil {

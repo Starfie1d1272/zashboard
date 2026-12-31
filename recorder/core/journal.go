@@ -590,12 +590,17 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 		return e
 	}
 	defer lock.Close()
-	src, e := os.Open(filepath.Join(dir, b.ID+".journal"))
+	journalPath := filepath.Join(dir, b.ID+".journal")
+	sources, e := offlineJournalSources(journalPath, b.ID)
 	if e != nil {
 		return e
 	}
-	defer src.Close()
-	identity, e := journalIdentity(src)
+	first, e := os.Open(sources[0].path)
+	if e != nil {
+		return e
+	}
+	identity, e := journalIdentity(first)
+	first.Close()
 	if e != nil {
 		return e
 	}
@@ -607,11 +612,6 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 		if e != nil || string(raw) != b.URL {
 			return errors.New("journal authority mismatch")
 		}
-	}
-	journalPath := filepath.Join(dir, b.ID+".journal")
-	segments, e := listSegments(journalPath, b.ID)
-	if e != nil {
-		return e
 	}
 	dst, e := os.CreateTemp(filepath.Dir(output), ".recorder-export-*")
 	if e != nil {
@@ -641,8 +641,8 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 		}
 		return nil
 	}
-	for _, m := range segments {
-		f, e := os.Open(segmentPath(journalPath+".segments", m.Seq))
+	for _, source := range sources {
+		f, e := os.Open(source.path)
 		if e != nil {
 			return e
 		}
@@ -651,9 +651,6 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 		if e != nil {
 			return e
 		}
-	}
-	if e = export(src); e != nil {
-		return e
 	}
 	if e = dst.Sync(); e != nil {
 		return e

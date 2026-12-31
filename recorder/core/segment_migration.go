@@ -157,51 +157,91 @@ func verifyMigratedSegments(dir string, m legacySegmentMigration) error {
 
 // Complete an interrupted publication before listing either generation.
 // An active file with different nonempty content is not silently discarded.
-func finishLegacySegments(path, id string) error {
+func pendingLegacySegments(path, id string) (*legacySegmentMigration, error) {
 	marker := migrationMarker(path)
 	raw, e := os.ReadFile(marker)
 	if os.IsNotExist(e) {
-		return nil
+		return nil, nil
 	}
 	if e != nil {
-		return e
+		return nil, e
 	}
 	var m legacySegmentMigration
 	if e = json.Unmarshal(raw, &m); e != nil || m.ID != id || m.Segments < 1 {
-		return errors.New("invalid segment migration marker")
+		return nil, errors.New("invalid segment migration marker")
 	}
 	if e = verifyMigratedSegments(path+".segments", m); e != nil {
-		return e
+		return nil, e
 	}
 	if st, e := os.Stat(path); e == nil {
 		if st.Size() == m.Size {
 			got, e := fileSHA(path)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			if got != m.SHA {
-				return errors.New("original journal changed during migration")
+				return nil, errors.New("original journal changed during migration")
 			}
 		} else if st.Size() != int64(journalHeaderSize) {
-			return errors.New("active journal changed during migration")
+			return nil, errors.New("active journal changed during migration")
 		} else {
 			f, e := os.Open(path)
 			if e != nil {
-				return e
+				return nil, e
 			}
 			ident, e := journalIdentity(f)
 			f.Close()
 			if e != nil || ident != m.Identity {
-				return errors.New("active journal identity changed during migration")
+				return nil, errors.New("active journal identity changed during migration")
 			}
 		}
 	} else if !os.IsNotExist(e) {
+		return nil, e
+	}
+	return &m, nil
+}
+func finishLegacySegments(path, id string) error {
+	m, e := pendingLegacySegments(path, id)
+	if e != nil || m == nil {
 		return e
 	}
 	if e = atomicSegmentFile(path, func(w io.Writer) error { _, e := w.Write(append([]byte(journalMagic), m.Identity[:]...)); return e }); e != nil {
 		return e
 	}
-	return os.Remove(marker)
+	return os.Remove(migrationMarker(path))
+}
+
+type offlineJournalSource struct {
+	path       string
+	indexBytes int64
+}
+
+// Caller holds the backend writer lock. During interrupted publication the
+// verified archives are the retained generation, and the original active
+// file is a temporary duplicate, not another source of observations.
+func offlineJournalSources(path, id string) ([]offlineJournalSource, error) {
+	pending, e := pendingLegacySegments(path, id)
+	if e != nil {
+		return nil, e
+	}
+	segments, e := listSegments(path, id)
+	if e != nil {
+		return nil, e
+	}
+	var files []offlineJournalSource
+	for _, m := range segments {
+		files = append(files, offlineJournalSource{segmentPath(path+".segments", m.Seq), m.IndexBytes})
+	}
+	if pending != nil {
+		if len(segments) != pending.Segments {
+			return nil, errors.New("unexpected segment migration generation")
+		}
+		return files, nil
+	}
+	if _, e = os.Stat(path); e != nil {
+		return nil, e
+	}
+	return append(files, offlineJournalSource{path, 0}), nil
 }
 func cleanupSegmentMigration(path, id string) {
 	parent := filepath.Dir(path)
