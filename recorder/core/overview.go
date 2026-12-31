@@ -40,11 +40,11 @@ func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interva
 		return nil, e
 	}
 	defer release()
-	return view.overviewSnapshot(ctx, end, interval, frameLimit, byteLimit)
+	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit, cacheLimit: min(4<<20, view.budget/8)}
+	return view.overviewSnapshot(end, interval, frameLimit, scan)
 }
 
-func (h *history) overviewSnapshot(ctx context.Context, end time.Time, interval, frameLimit int, byteLimit int64) (Data, error) {
-	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit}
+func (h *history) overviewSnapshot(end time.Time, interval, frameLimit int, scan *journalScanBudget) (Data, error) {
 	queryLimited := false
 	var scanErr error
 	classifyErr := func(e error) {

@@ -471,14 +471,25 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 		aggregate := h.aggregate(from, last, nil, 30)
 		aggregateElapsed := time.Since(start)
 		start = time.Now()
-		overview, e := h.overview(context.Background(), asOf, 30)
+		ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		view, release, e := h.snapshot(ctx)
+		if e != nil {
+			cancel()
+			t.Fatal(e)
+		}
+		scan := &journalScanBudget{ctx: ctx, bytes: 32 << 20, frames: 4096, cacheLimit: min(4<<20, view.budget/8)}
+		overview, e := view.overviewSnapshot(asOf, 30, 4096, scan)
+		release()
+		cancel()
 		if e != nil {
 			t.Fatal(e)
 		}
+		overviewElapsed := time.Since(start)
+		t.Logf("overview physicalReadBytes=%d physicalReadFrames=%d cacheHits=%d cachePeak=%d", (32<<20)-scan.bytes, 4096-scan.frames, scan.cacheHits, scan.cachePeak)
 		runtime.GC()
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)
-		t.Logf("physical=%d archive=%d rows=%d segments=%d page100=%s aggregate2h=%s overview24h=%s heapAfterGC=%d", h.totalBytes(), h.archiveBytes(), h.rowCount, len(h.segments), pageElapsed, aggregateElapsed, time.Since(start), ms.HeapAlloc)
+		t.Logf("physical=%d archive=%d rows=%d segments=%d page100=%s aggregate2h=%s overview24h=%s heapAfterGC=%d", h.totalBytes(), h.archiveBytes(), h.rowCount, len(h.segments), pageElapsed, aggregateElapsed, overviewElapsed, ms.HeapAlloc)
 		return page, aggregate, overview
 	}
 	beforePage, beforeAggregate, beforeOverview := query(h)

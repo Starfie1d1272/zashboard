@@ -725,3 +725,37 @@ func TestCompactMaskedReadPreservesKindAndOrdinals(t *testing.T) {
 		t.Fatal("conflicting kind prefix was not rejected", e)
 	}
 }
+
+func TestCompactScanBudgetChargesCachedBlockOnlyOnce(t *testing.T) {
+	h := history{id: "cache"}
+	ts := timestamp(time.Now())
+	raw := append(encoded(h.event("health", ts, ts, "", Data{"node": "n"})), '\n')
+	enc, e := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer enc.Close()
+	var buf bytes.Buffer
+	n, e := writeCompactFrame(&buf, enc, raw)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
+		t.Fatal(e)
+	}
+	fm := journalFrame{size: n, compact: true}
+	scan := &journalScanBudget{ctx: context.Background(), bytes: n, frames: 1, cacheLimit: n}
+	visit := func(v row) error { return nil }
+	if _, e = scan.readFrame(bytes.NewReader(buf.Bytes()), fm, h.id, visit, kindBit("health")); e != nil {
+		t.Fatal(e)
+	}
+	// No source reader is supplied on the second lookup: a cache hit must
+	// not access the original file, and the physical-read budget is spent.
+	if _, e = scan.readFrame(nil, fm, h.id, visit, kindBit("health")); e != nil {
+		t.Fatal("cached compact block consumed physical budget", e)
+	}
+	fm.offset = n
+	if _, e = scan.readFrame(bytes.NewReader(buf.Bytes()), fm, h.id, visit, kindBit("health")); e != errJournalScanLimit {
+		t.Fatal("uncached read exceeded scan budget", e)
+	}
+}

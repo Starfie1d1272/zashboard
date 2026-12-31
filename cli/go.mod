@@ -11,4 +11,6 @@ require (
 
 require go.yaml.in/yaml/v3 v3.0.4
 
+require github.com/klauspost/compress v1.21.0 // indirect
+
 replace github.com/Starfie1d1272/zashboard/recorder => ../recorder

@@ -40,13 +40,14 @@ type frameMeta struct {
 	Count                          int
 	Bloom                          []uint64
 	Duplicates                     bool
+	Compact                        bool
 }
 
 func describeFrame(f journalFrame) frameMeta {
-	return frameMeta{Offset: f.offset, Size: f.size, Min: f.min, Max: f.max, HealthMin: f.healthMinAt, HealthMax: f.healthMaxAt, MinAt: f.minAt, MaxAt: f.maxAt, CustomIDs: f.customIDs, Kinds: f.kinds, Count: f.count, Bloom: f.bloom, Duplicates: f.duplicates}
+	return frameMeta{Offset: f.offset, Size: f.size, Min: f.min, Max: f.max, HealthMin: f.healthMinAt, HealthMax: f.healthMaxAt, MinAt: f.minAt, MaxAt: f.maxAt, CustomIDs: f.customIDs, Kinds: f.kinds, Count: f.count, Bloom: f.bloom, Duplicates: f.duplicates, Compact: f.compact}
 }
 func (v frameMeta) frame(base int64) journalFrame {
-	return journalFrame{offset: base + v.Offset, size: v.Size, min: v.Min, max: v.Max, healthMinAt: v.HealthMin, healthMaxAt: v.HealthMax, minAt: v.MinAt, maxAt: v.MaxAt, customIDs: v.CustomIDs, kinds: v.Kinds, count: v.Count, bloom: v.Bloom, duplicates: v.Duplicates}
+	return journalFrame{offset: base + v.Offset, size: v.Size, min: v.Min, max: v.Max, healthMinAt: v.HealthMin, healthMaxAt: v.HealthMax, minAt: v.MinAt, maxAt: v.MaxAt, customIDs: v.CustomIDs, kinds: v.Kinds, count: v.Count, bloom: v.Bloom, duplicates: v.Duplicates, compact: v.Compact}
 }
 func describeSegment(seq, size int64, legacy bool, frames []journalFrame) segmentMeta {
 	m := segmentMeta{Seq: seq, Size: size, Legacy: legacy}
