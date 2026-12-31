@@ -1,8 +1,13 @@
 package recorder
 
 import (
+	"bytes"
+	"context"
 	"encoding/json"
+	"errors"
+	"io"
 	"math"
+	"os"
 	"sort"
 	"strconv"
 	"time"
@@ -90,15 +95,86 @@ type connectionPoint struct {
 }
 
 func (h *history) aggregate(from, to string, filters map[string]string, intervalSeconds ...int) Data {
+	result, err := h.aggregateContext(context.Background(), from, to, filters, intervalSeconds...)
+	if err != nil {
+		return Data{"storageError": true}
+	}
+	return result
+}
+
+func (h *history) aggregateContext(ctx context.Context, from, to string, filters map[string]string, intervalSeconds ...int) (Data, error) {
+	// One query per backend keeps old journal generations and readers bounded.
+	if !h.aggregating.TryLock() {
+		return nil, errors.New("aggregate already running")
+	}
+	defer h.aggregating.Unlock()
+	snapshot, raw, err := h.connectionSnapshot(ctx, aggregateLookback(from, intervalSeconds...))
+	if err != nil {
+		return nil, err
+	}
+	return snapshot.aggregateSnapshot(ctx, bytes.NewReader(raw), from, to, filters, intervalSeconds...)
+}
+
+func (h *history) connectionSnapshot(ctx context.Context, lookback string) (*history, []byte, error) {
 	h.Lock()
 	defer h.Unlock()
-	start, _ := time.Parse(time.RFC3339Nano, from)
+	if err := ctx.Err(); err != nil {
+		return nil, nil, err
+	}
+	if h.indexError != nil {
+		return nil, nil, h.indexError
+	}
+	// Copy compressed journal bytes before releasing the lock. Windows
+	// cannot replace an open destination with MoveFileEx, even with
+	// delete sharing. The snapshot never creates another archive on disk.
+	f, err := os.Open(h.path)
+	if err != nil {
+		return nil, nil, err
+	}
+	defer f.Close()
+	// Retain all frames that could contain a canonical revision, including
+	// revisions observed after the requested upper bound.
+	snapshot := &history{id: h.id, budget: h.budget, oldestDropped: h.oldestDropped, summaryDropped: h.summaryDropped, storageError: h.storageError}
+	var size int64
+	for _, frame := range h.frames {
+		if frame.max >= lookback {
+			snapshot.frames = append(snapshot.frames, frame)
+			size += frame.size
+		}
+	}
+	raw := make([]byte, size)
+	var offset int64
+	for i := range snapshot.frames {
+		if err := ctx.Err(); err != nil {
+			return nil, nil, err
+		}
+		frame := &snapshot.frames[i]
+		if _, err = f.ReadAt(raw[offset:offset+frame.size], frame.offset); err != nil {
+			return nil, nil, err
+		}
+		frame.offset = offset
+		offset += frame.size
+	}
+	return snapshot, raw, nil
+}
+
+func aggregateGrace(intervalSeconds ...int) time.Duration {
 	interval := 30
 	if len(intervalSeconds) > 0 && intervalSeconds[0] > 0 {
 		interval = intervalSeconds[0]
 	}
-	grace := 5*time.Minute + 2*time.Duration(interval)*time.Second
-	lookback := timestamp(start.Add(-grace))
+	return 5*time.Minute + 2*time.Duration(interval)*time.Second
+}
+
+func aggregateLookback(from string, intervalSeconds ...int) string {
+	start, _ := time.Parse(time.RFC3339Nano, from)
+	return timestamp(start.Add(-aggregateGrace(intervalSeconds...)))
+}
+
+func (h *history) aggregateSnapshot(ctx context.Context, f io.ReaderAt, from, to string, filters map[string]string, intervalSeconds ...int) (Data, error) {
+	scan := &journalScanBudget{ctx: ctx, bytes: math.MaxInt64, frames: math.MaxInt}
+	grace := aggregateGrace(intervalSeconds...)
+	lookback := aggregateLookback(from, intervalSeconds...)
 	state := map[string]connectionPoint{}
 	pending := map[string]connectionPoint{}
 	limit := 32768
@@ -244,8 +320,11 @@ func (h *history) aggregate(from, to string, filters map[string]string, interval
 	cursor := ""
 	var walkErr error
 	for {
-		events, next, e := h.pageLocked(lookback, to, "", cursor, 512, nil, true, kindBit("connection")|kindBit("coverage"))
+		events, next, e := h.pageFile(f, lookback, to, "", cursor, 512, nil, true, kindBit("connection")|kindBit("coverage"), scan)
 		if e != nil {
+			if ctx.Err() != nil {
+				return nil, ctx.Err()
+			}
 			walkErr = e
 			break
 		}
@@ -348,5 +427,5 @@ func (h *history) aggregate(from, to string, filters map[string]string, interval
 	if overflow.Samples > 0 {
 		results = append(results, overflow)
 	}
-	return Data{"version": 1, "from": from, "to": to, "filters": filters, "samples": samples, "routes": results, "omittedByQueryLimit": omitted, "invalidCounters": badCounters, "changedRouteIntervalsExcluded": changedRoute, "counterResetIntervalsExcluded": reset, "filterOrWindowBoundariesExcluded": filterBoundary, "coverageOrGapIntervalsExcluded": gap, "outOfOrderSamplesExcluded": outOfOrder, "counterOverflow": saturated, "storageError": h.storageError || walkErr != nil, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "interpretation": "Observed counter changes between same-route and same-rule samples matching both filter endpoints, with continuous coverage and bounded observation gaps. First samples within the window are separate; boundary, route-change, reset, reappearance and missing intervals are not assigned to a route. Short connections and final counters can be unobserved; these are not total traffic or billing."}
+	return Data{"version": 1, "from": from, "to": to, "filters": filters, "samples": samples, "routes": results, "omittedByQueryLimit": omitted, "invalidCounters": badCounters, "changedRouteIntervalsExcluded": changedRoute, "counterResetIntervalsExcluded": reset, "filterOrWindowBoundariesExcluded": filterBoundary, "coverageOrGapIntervalsExcluded": gap, "outOfOrderSamplesExcluded": outOfOrder, "counterOverflow": saturated, "storageError": h.storageError || walkErr != nil, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "interpretation": "Observed counter changes between same-route and same-rule samples matching both filter endpoints, with continuous coverage and bounded observation gaps. First samples within the window are separate; boundary, route-change, reset, reappearance and missing intervals are not assigned to a route. Short connections and final counters can be unobserved; these are not total traffic or billing."}, nil
 }

@@ -180,7 +180,14 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "explicit_aggregate_window_up_to_24h_required")
 				return
 			}
-			reply(w, 200, h.aggregate(from, to, filters, s.c.Interval))
+			v, err := h.aggregateContext(r.Context(), from, to, filters, s.c.Interval)
+			if err != nil {
+				if r.Context().Err() == nil {
+					fail(w, 503, "aggregate_unavailable")
+				}
+				return
+			}
+			reply(w, 200, v)
 			return
 		}
 		res, e := h.page(from, to, q.Get("kind"), q.Get("cursor"), limit, filters)

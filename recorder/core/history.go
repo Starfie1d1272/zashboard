@@ -60,6 +60,7 @@ func metadataHash(d Data) [32]byte {
 
 type history struct {
 	sync.Mutex
+	aggregating                   sync.Mutex
 	id, path                      string
 	budget, size                  int64
 	frames                        []journalFrame
@@ -282,10 +283,10 @@ func (h *history) latest(id string) (row, bool, error) {
 	}
 	return best, exists, nil
 }
-func (h *history) localLatest(f *os.File, fm journalFrame) (map[string]rowVersion, error) {
+func (h *history) localLatest(f io.ReaderAt, fm journalFrame) (map[string]rowVersion, error) {
 	return h.localLatestBounded(f, fm, nil)
 }
-func (h *history) localLatestBounded(f *os.File, fm journalFrame, scan *journalScanBudget) (map[string]rowVersion, error) {
+func (h *history) localLatestBounded(f io.ReaderAt, fm journalFrame, scan *journalScanBudget) (map[string]rowVersion, error) {
 	if !fm.duplicates {
 		return nil, nil
 	}
@@ -298,10 +299,10 @@ func (h *history) localLatestBounded(f *os.File, fm journalFrame, scan *journalS
 	})
 	return latest, e
 }
-func (h *history) canonical(f *os.File, v row, local map[string]rowVersion) (bool, error) {
+func (h *history) canonical(f io.ReaderAt, v row, local map[string]rowVersion) (bool, error) {
 	return h.canonicalBounded(f, v, local, nil)
 }
-func (h *history) canonicalBounded(f *os.File, v row, local map[string]rowVersion, scan *journalScanBudget) (bool, error) {
+func (h *history) canonicalBounded(f io.ReaderAt, v row, local map[string]rowVersion, scan *journalScanBudget) (bool, error) {
 	version := versionOf(v)
 	if old, ok := local[v.ID]; ok && newer(old, version) {
 		return false, nil
@@ -1106,6 +1107,15 @@ func (h *history) pageLocked(from, to, kind, cursor string, limit int, filters m
 	if h.indexError != nil {
 		return nil, "", h.indexError
 	}
+	f, e := os.Open(h.path)
+	if e != nil {
+		return nil, "", e
+	}
+	defer f.Close()
+	return h.pageFile(f, from, to, kind, cursor, limit, filters, ascending, mask, nil)
+}
+
+func (h *history) pageFile(f io.ReaderAt, from, to, kind, cursor string, limit int, filters map[string]string, ascending bool, mask uint16, scan *journalScanBudget) ([]Event, string, error) {
 	var boundary Event
 	if cursor != "" {
 		parts := strings.Split(cursor, "~")
@@ -1130,12 +1140,10 @@ func (h *history) pageLocked(from, to, kind, cursor string, limit int, filters m
 		}
 		return frames[i].max > frames[j].max
 	})
-	f, e := os.Open(h.path)
-	if e != nil {
-		return nil, "", e
-	}
-	defer f.Close()
 	for _, fm := range frames {
+		if e := scan.check(); e != nil {
+			return nil, "", e
+		}
 		if (from != "" && fm.max < from) || (to != "" && fm.min > to) || (mask != 0 && fm.kinds&mask == 0) {
 			continue
 		}
@@ -1145,18 +1153,18 @@ func (h *history) pageLocked(from, to, kind, cursor string, limit int, filters m
 		if more && list.Len() > 0 && ((ascending && fm.min > list.events[0].Observed) || (!ascending && fm.max < list.events[0].Observed)) {
 			break
 		}
-		local, e := h.localLatest(f, fm)
+		local, e := h.localLatestBounded(f, fm, scan)
 		if e != nil {
 			return nil, "", e
 		}
-		_, e = readFrame(f, fm.offset, fm.size, h.id, false, func(v row) error {
+		_, e = scan.readFrame(f, fm, h.id, func(v row) error {
 			if (cursor != "" && ((ascending && !older(boundary, v.Event)) || (!ascending && !older(v.Event, boundary)))) || (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) || (mask != 0 && kindBit(v.Kind)&mask == 0) || !matchEvent(v, filters) {
 				return nil
 			}
 			if list.Len() >= limit && ((ascending && !older(v.Event, list.events[0])) || (!ascending && !older(list.events[0], v.Event))) {
 				// A matching older candidate might be a stale revision.
 				// Canonical check still needed to decide whether a next page exists.
-				ok, e := h.canonical(f, v, local)
+				ok, e := h.canonicalBounded(f, v, local, scan)
 				if e != nil {
 					return e
 				}
@@ -1165,7 +1173,7 @@ func (h *history) pageLocked(from, to, kind, cursor string, limit int, filters m
 				}
 				return nil
 			}
-			ok, e := h.canonical(f, v, local)
+			ok, e := h.canonicalBounded(f, v, local, scan)
 			if e != nil {
 				return e
 			}

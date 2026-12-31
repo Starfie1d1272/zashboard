@@ -46,7 +46,11 @@ responses = {
     "/version": {"version": "fixture", "meta": True},
     "/proxies": {"proxies": {"node": proxy}},
     "/providers/proxies": {"providers": {"airport": {"proxies": [proxy], "testUrl": target}}},
-    "/connections": {"connections": []},
+    "/connections": {"connections": [{
+        "id": "fixture-connection", "start": at, "chains": ["node", "AI"],
+        "providerChains": ["airport", ""], "upload": 10, "download": 20,
+        "rule": "MATCH", "metadata": {"host": "fixture.invalid"}
+    }]},
 }
 
 class Controller(http.server.BaseHTTPRequestHandler):
@@ -120,6 +124,11 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         scope = ("--config", config, "--id", "fixture")
         assert json.loads(run("capabilities", *scope))["backendId"] == "fixture"
         assert json.loads(run("overview", *scope))
+        begin = (datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(minutes=5)).isoformat()
+        end = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        result = json.loads(run("query", *scope, "--aggregate", "--from", begin, "--to", end))
+        assert result["samples"] >= 1 and result["storageError"] is False, result
+        assert result["routes"][0]["node"] == "node" and result["routes"][0]["provider"] == "airport", result
         diagnostic = json.loads(run("diagnose", *scope, "--provider", "airport", "--target", target))
         assert diagnostic["classification"] == "all_members_passed_this_target", diagnostic
         rows = [json.loads(line) for line in run("query", *scope, "--all", "--limit", "1").splitlines()]
