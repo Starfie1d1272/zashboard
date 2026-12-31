@@ -1,5 +1,6 @@
 """Terminal-only integration using an isolated fake controller, never a real service."""
 import datetime
+import hashlib
 import http.server
 import json
 import os
@@ -84,7 +85,7 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
 
     assert "diagnose" in run("--help")
     assert json.loads(run("version", "--json"))["protocolVersion"] == 1
-    run("init", "--config", config, "--listen", f"127.0.0.1:{port}", "--interval", "1")
+    run("init", "--config", config, "--listen", f"127.0.0.1:{port}", "--interval", "1", "--budget", "1048576")
     run("add", "--config", config, "--id", "fixture", "--url",
         f"http://127.0.0.1:{server.server_port}", "--secret-env", "FIXTURE_CONTROLLER_SECRET", "--connections")
     assert json.loads(run("config", "list", "--config", config))["backends"][0]["id"] == "fixture"
@@ -135,12 +136,36 @@ with tempfile.TemporaryDirectory(prefix="recorder-cli-fixture-") as tmp:
         assert rows and len({row["id"] for row in rows}) == len(rows)
         assert any(row["kind"] == "health" for row in rows)
         assert json.loads(run("doctor", *scope))["healthy"]
+        # Two bounded, different Controller snapshots force a size rollover
+        # while retaining both. Query the same chosen connection across files.
+        for generation in (1, 2):
+            responses["/connections"] = {"connections": [{
+                "id": f"bulk-{i}", "start": at, "chains": ["node", "AI"],
+                "providerChains": ["airport", ""], "upload": generation * 10,
+                "download": generation * 20, "rule": "MATCH",
+                "metadata": {"processPath": "".join(hashlib.sha256(
+                    f"{generation}:{i}:{j}".encode()).hexdigest() for j in range(32))}
+            } for i in range(128)]}
+            for _ in range(30):
+                current = json.loads(run("query", *scope, "--kind", "connection",
+                                         "--connectionId", "bulk-0", "--limit", "10"))
+                if any(row["data"]["upload"] == generation * 10 for row in current["events"]):
+                    break
+                time.sleep(0.1)
+            else:
+                raise AssertionError("bulk fixture generation not collected")
+        assert {row["data"]["upload"] for row in current["events"]} == {10, 20}
+        end = datetime.datetime.now(datetime.timezone.utc).isoformat()
+        result = json.loads(run("query", *scope, "--aggregate", "--from", begin, "--to", end,
+                                "--connectionId", "bulk-0"))
+        assert result["samples"] == 2 and result["storageError"] is False, result
+        assert result["routes"][0]["observedDeltaDownloadBytes"] == 20, result
     finally:
         process.terminate()
         process.wait(timeout=15)
     assert not json.loads(run("status", "--config", config, code=unhealthy_code))["healthy"]
     check = json.loads(run("verify", *scope))
-    assert check["state"] == "verified" and check["rows"] >= len(rows)
+    assert check["state"] == "verified" and check["rows"] >= len(rows) and check["segments"] >= 2
     assert not json.loads(run("migration-check", *scope))["migrationRequired"]
     exported = str(Path(tmp) / "export.jsonl")
     run("export-legacy", *scope, "--output", exported)

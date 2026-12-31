@@ -101,7 +101,7 @@ func defaultPath() string {
 }
 func validate(c Config) error {
 	h, _, e := net.SplitHostPort(c.Listen)
-	if c.Version != 1 || e != nil || !net.ParseIP(h).IsLoopback() || c.Interval < 1 || c.Interval > 3600 || c.Budget < 65536 || c.Budget > 1<<30 || len(c.Backends) > 32 || c.Collector == "" {
+	if c.Version != 1 || e != nil || !net.ParseIP(h).IsLoopback() || c.Interval < 1 || c.Interval > 3600 || c.Budget < 65536 || c.Budget > 1<<40 || len(c.Backends) > 32 || c.Collector == "" {
 		return errors.New("invalid config version, loopback address, collector, sampling interval, budget or backend count")
 	}
 	if c.PublicBase != "" {

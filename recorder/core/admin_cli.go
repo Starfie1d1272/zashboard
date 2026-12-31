@@ -189,16 +189,26 @@ func configCommand(args []string, out io.Writer) error {
 				}
 				locks = append(locks, l)
 			}
-		}
-		// Lowering an active budget below existing storage would prevent startup.
-		// Validation is nonmutating; intentional retention changes require an
-		// explicit offline operation rather than silently dropping history.
-		for _, b := range c.Backends {
-			path := filepath.Join(filepath.Dir(*p), "history", b.ID+".journal")
-			if st, e := os.Stat(path); e == nil && st.Size() > c.Budget {
-				return errors.New("new budget is smaller than retained journal")
-			} else if e != nil && !os.IsNotExist(e) {
-				return e
+			// Lowering an active budget below existing storage would prevent startup.
+			// Validation is nonmutating; intentional retention changes require an
+			// explicit offline operation rather than silently dropping history.
+			for _, b := range c.Backends {
+				path := filepath.Join(filepath.Dir(*p), "history", b.ID+".journal")
+				var retained int64
+				sources, e := offlineJournalSources(path, b.ID)
+				if e != nil && !os.IsNotExist(e) {
+					return e
+				}
+				for _, source := range sources {
+					st, e := os.Stat(source.path)
+					if e != nil {
+						return e
+					}
+					retained += st.Size() + source.indexBytes
+				}
+				if retained+supportBytes(path) > c.Budget {
+					return errors.New("new budget is smaller than retained journal")
+				}
 			}
 		}
 		if e = save(*p, c); e != nil {
@@ -247,27 +257,47 @@ func offlineCheckCommand(args []string, out io.Writer) error {
 		return e
 	}
 	result := Data{"version": 1, "id": b.ID, "budget": c.Budget}
-	if src, e := os.Open(path); e == nil {
-		defer src.Close()
-		ident, e := journalIdentity(src)
-		if e != nil {
-			return e
+	if sources, e := offlineJournalSources(path, b.ID); e == nil {
+		var identity [32]byte
+		count, frameCount := 0, 0
+		var size int64
+		for i, source := range sources {
+			f, e := os.Open(source.path)
+			if e != nil {
+				return e
+			}
+			ident, e := journalIdentity(f)
+			if e != nil {
+				f.Close()
+				return e
+			}
+			if i == 0 {
+				identity = ident
+				if e = validateLegacy(old, ident); e != nil {
+					f.Close()
+					return e
+				}
+			} else if ident != identity {
+				f.Close()
+				return errors.New("segment journal identity mismatch")
+			}
+			fs, n, e := scanFrames(f, b.ID, false, func(row) error { count++; return nil })
+			f.Close()
+			if e != nil {
+				return e
+			}
+			frameCount += len(fs)
+			size += n + source.indexBytes
 		}
-		if e = validateLegacy(old, ident); e != nil {
-			return e
-		}
-		count := 0
-		frames, size, e := scanFrames(src, b.ID, false, func(row) error { count++; return nil })
-		if e != nil {
-			return e
-		}
+		size += supportBytes(path)
 		if size > c.Budget {
 			return errors.New("journal exceeds configured budget")
 		}
+		result["segments"] = len(sources)
 		result["state"] = "verified"
 		result["format"] = "journal"
 		result["rows"] = count
-		result["frames"] = len(frames)
+		result["frames"] = frameCount
 		result["bytes"] = size
 		if action == "migration-check" {
 			result["migrationRequired"] = false

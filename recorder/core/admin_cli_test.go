@@ -140,3 +140,30 @@ func TestAgentBudgetAndPendingGrantUseSharedLocks(t *testing.T) {
 		t.Fatal("pending grant survived revocation")
 	}
 }
+
+func TestLiveConfigChangeDoesNotInspectArchives(t *testing.T) {
+	path, c := fixtureAdminConfig(t)
+	dir := filepath.Join(filepath.Dir(path), "history")
+	// A segment can disappear between directory listing and opening it
+	// during rotation. A non-lowering config change has no reason to read
+	// segment contents at all; simulate an unavailable archive entry.
+	archive := filepath.Join(dir, c.Backends[0].ID+".journal.segments")
+	if e := os.MkdirAll(archive, 0700); e != nil {
+		t.Fatal(e)
+	}
+	if e := os.WriteFile(segmentPath(archive, 0), []byte("unavailable"), 0600); e != nil {
+		t.Fatal(e)
+	}
+	lock, e := lockJournal(filepath.Join(dir, c.Backends[0].ID+".lock"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer lock.Close()
+	var out bytes.Buffer
+	if e = configCommand([]string{"set", "--config", path, "--interval", "60"}, &out); e != nil {
+		t.Fatal("non-lowering config inspected archive", e)
+	}
+	if e = configCommand([]string{"set", "--config", path, "--budget", "65536"}, &out); e == nil {
+		t.Fatal("lowering budget while writer locked accepted")
+	}
+}

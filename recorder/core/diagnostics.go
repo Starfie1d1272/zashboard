@@ -1,6 +1,8 @@
 package recorder
 
 import (
+	"context"
+	"math"
 	"sort"
 	"time"
 )
@@ -8,40 +10,48 @@ import (
 // Counts only the latest *originally timestamped* measurement per node for
 // exactly one target. No new traffic, no diagnosis of account access from delay.
 func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data {
-	h.Lock()
-	defer h.Unlock()
+	return h.diagnoseContext(context.Background(), provider, target, asOf, freshSeconds)
+}
+func (h *history) diagnoseContext(ctx context.Context, provider, target, asOf string, freshSeconds int) Data {
+	view, release, e := h.snapshot(ctx)
+	if e != nil {
+		return Data{"version": 1, "storageError": true, "provider": provider, "target": target, "asOf": asOf, "membershipState": "journal_unavailable", "classification": "insufficient_coverage"}
+	}
+	defer release()
+	return view.diagnoseSnapshot(ctx, provider, target, asOf, freshSeconds)
+}
+
+func (h *history) diagnoseSnapshot(ctx context.Context, provider, target, asOf string, freshSeconds int) Data {
 	end, _ := time.Parse(time.RFC3339Nano, asOf)
 	since := timestamp(end.Add(-time.Duration(freshSeconds) * time.Second))
 	var membership row
 	streams := map[string]stream{}
-	var candidates []journalFrame
-	for _, fm := range h.frames {
-		if fm.min <= asOf && fm.kinds&(kindBit("provider")|kindBit("coverage")) != 0 {
-			candidates = append(candidates, fm)
+	scan := &journalScanBudget{ctx: ctx, bytes: math.MaxInt64, frames: math.MaxInt}
+	newest := func(kind string, filters map[string]string) (row, error) {
+		events, _, e := h.pageFile(h.reader, "", asOf, kind, "", 1, filters, false, kindBit(kind), scan)
+		if e != nil || len(events) == 0 {
+			return row{}, e
+		}
+		return row{Event: events[0]}, nil
+	}
+	membership, err := newest("provider", map[string]string{"provider": provider})
+	// Each stream is a latest-state lookup, not a replay of all 90 days.
+	// An absent live stream is absent from the rebuilt retained history.
+	for _, key := range []string{"version", "proxies", "providers", "connections", "journal", "health-retention"} {
+		if err != nil {
+			break
+		}
+		if _, ok := h.streams[key]; !ok {
+			continue
+		}
+		var r row
+		r, err = newest("coverage", map[string]string{"stream": key})
+		if r.ID != "" {
+			state, _ := r.Data["state"].(string)
+			reason, _ := r.Data["reason"].(string)
+			streams[key] = stream{state, r.Observed, reason}
 		}
 	}
-	err := h.walkCanonical(candidates, func(r row) error {
-		if r.Observed > asOf {
-			return nil
-		}
-		switch r.Kind {
-		case "provider":
-			if r.Data["provider"] == provider && r.Observed > membership.Observed {
-				membership = r
-			}
-		case "coverage":
-			key, _ := r.Data["stream"].(string)
-			switch key {
-			case "version", "proxies", "providers", "connections", "journal", "health-retention":
-				if old := streams[key]; r.Observed > old.At {
-					state, _ := r.Data["state"].(string)
-					reason, _ := r.Data["reason"].(string)
-					streams[key] = stream{state, r.Observed, reason}
-				}
-			}
-		}
-		return nil
-	}, kindBit("provider")|kindBit("coverage"))
 	membershipState := "observed"
 	switch {
 	case h.storageError || h.indexError != nil || err != nil:
@@ -95,14 +105,10 @@ func (h *history) diagnose(provider, target, asOf string, freshSeconds int) Data
 		success          bool
 	}
 	latest := map[string]healthPoint{}
-	candidates = nil
-	for _, fm := range h.frames {
-		if fm.min <= asOf && fm.kinds&kindBit("health") != 0 && fm.healthMaxAt >= since && fm.healthMinAt <= asOf {
-			candidates = append(candidates, fm)
-		}
-	}
 	if err == nil {
-		err = h.walkCanonical(candidates, func(r row) error {
+		err = h.walkMatching(ctx, func(fm journalFrame) bool {
+			return fm.min <= asOf && fm.kinds&kindBit("health") != 0 && fm.healthMaxAt >= since && fm.healthMinAt <= asOf
+		}, func(r row) error {
 			if r.Kind != "health" || r.Observed > asOf {
 				return nil
 			}

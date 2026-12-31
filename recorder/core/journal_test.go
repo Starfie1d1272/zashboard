@@ -3,6 +3,7 @@ package recorder
 import (
 	"bytes"
 	"encoding/binary"
+	"encoding/json"
 	"hash/crc32"
 	"os"
 	"path/filepath"
@@ -295,9 +296,17 @@ func TestPressureKeepsSparseEvidenceAndReportsUncertainLateHistory(t *testing.T)
 		if e = h.commit(batch, ts); e != nil {
 			t.Fatal(e)
 		}
-		if h.size > 65536 {
+		if h.totalBytes() > 65536 {
 			t.Fatal("over cap")
 		}
+	}
+	raw, e := os.ReadFile(h.path + ".retention")
+	if e != nil {
+		t.Fatal(e)
+	}
+	var mark retentionMark
+	if e = json.Unmarshal(raw, &mark); e != nil || mark.PendingSummary != "" || h.pendingSummary != "" {
+		t.Fatal("successful pressure left interruption marker", mark, e)
 	}
 	res, e := h.page("", "", "operation", "", 10, nil)
 	if e != nil || len(res["events"].([]Event)) != 1 {
@@ -312,12 +321,15 @@ func TestPressureKeepsSparseEvidenceAndReportsUncertainLateHistory(t *testing.T)
 		t.Fatal("coverage incident lost", e)
 	}
 	foundRouteSummary := false
-	if e = h.walk(h.frames, func(v row) error {
-		if v.Kind == "summary" && v.Data["routeSamples"] != nil {
-			foundRouteSummary = true
+	sums, e := h.page("", "", "summary", "", 100, nil)
+	if e == nil {
+		for _, v := range sums["events"].([]Event) {
+			if v.Data["routeSamples"] != nil {
+				foundRouteSummary = true
+			}
 		}
-		return nil
-	}); e != nil || !foundRouteSummary {
+	}
+	if e != nil || !foundRouteSummary {
 		t.Fatal("no visible route summary", e)
 	}
 	// A late sample can still be useful even after its series was compacted.

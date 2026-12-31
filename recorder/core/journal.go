@@ -28,6 +28,8 @@ const (
 type journalFrame struct {
 	offset, size             int64
 	min, max                 string
+	minAt, maxAt             string
+	customIDs                bool
 	healthMinAt, healthMaxAt string
 	kinds                    uint16
 	count                    int
@@ -86,6 +88,12 @@ func (f *journalFrame) observe(v row) {
 	}
 	if v.Observed > f.max {
 		f.max = v.Observed
+	}
+	if f.minAt == "" || v.At < f.minAt {
+		f.minAt = v.At
+	}
+	if v.At > f.maxAt {
+		f.maxAt = v.At
 	}
 	if v.Kind == "health" {
 		if f.healthMinAt == "" || v.At < f.healthMinAt {
@@ -213,6 +221,9 @@ func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex boo
 					f.duplicates = true
 				}
 				local[v.ID] = true
+			}
+			if buildIndex && v.ID != digest(id+"|"+v.Kind+"|"+v.Key+"|"+v.At+"|"+string(encoded(v.Data))) {
+				f.customIDs = true
 			}
 			f.observe(v)
 			if visit != nil {
@@ -579,12 +590,17 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 		return e
 	}
 	defer lock.Close()
-	src, e := os.Open(filepath.Join(dir, b.ID+".journal"))
+	journalPath := filepath.Join(dir, b.ID+".journal")
+	sources, e := offlineJournalSources(journalPath, b.ID)
 	if e != nil {
 		return e
 	}
-	defer src.Close()
-	identity, e := journalIdentity(src)
+	first, e := os.Open(sources[0].path)
+	if e != nil {
+		return e
+	}
+	identity, e := journalIdentity(first)
+	first.Close()
 	if e != nil {
 		return e
 	}
@@ -597,26 +613,44 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 			return errors.New("journal authority mismatch")
 		}
 	}
-	frames, _, e := scanFrames(src, b.ID, false, nil)
-	if e != nil {
-		return e
-	}
 	dst, e := os.CreateTemp(filepath.Dir(output), ".recorder-export-*")
 	if e != nil {
 		return e
 	}
 	defer os.Remove(dst.Name())
 	defer dst.Close()
-	for _, fm := range frames {
-		z, e := gzip.NewReader(io.NewSectionReader(src, fm.offset+frameHeaderSize, fm.size-frameHeaderSize))
+	export := func(f *os.File) error {
+		ident, e := journalIdentity(f)
+		if e != nil || ident != identity {
+			return errors.New("segment journal identity mismatch")
+		}
+		frames, _, e := scanFrames(f, b.ID, false, nil)
 		if e != nil {
 			return e
 		}
-		if _, e = io.Copy(dst, z); e != nil {
+		for _, fm := range frames {
+			z, e := gzip.NewReader(io.NewSectionReader(f, fm.offset+frameHeaderSize, fm.size-frameHeaderSize))
+			if e != nil {
+				return e
+			}
+			_, e = io.Copy(dst, z)
 			z.Close()
+			if e != nil {
+				return e
+			}
+		}
+		return nil
+	}
+	for _, source := range sources {
+		f, e := os.Open(source.path)
+		if e != nil {
 			return e
 		}
-		z.Close()
+		e = export(f)
+		f.Close()
+		if e != nil {
+			return e
+		}
 	}
 	if e = dst.Sync(); e != nil {
 		return e

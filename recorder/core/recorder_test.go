@@ -190,9 +190,8 @@ func TestJournalBudgetAndRetention(t *testing.T) {
 		if e = h.commit(out, ts); e != nil {
 			t.Fatal(e)
 		}
-		st, _ := os.Stat(h.path)
-		if st.Size() > 65536 {
-			t.Fatalf("size %d", st.Size())
+		if h.totalBytes() > 65536 {
+			t.Fatalf("size %d", h.totalBytes())
 		}
 	}
 	rows, e := h.page("", "", "summary", "", 100, nil)
@@ -200,13 +199,10 @@ func TestJournalBudgetAndRetention(t *testing.T) {
 		t.Fatalf("missing retention evidence")
 	}
 	found := false
-	if e = h.walk(h.frames, func(v row) error {
-		if v.Kind == "summary" && len(encoded(v.Data["healthResults"])) > 10 {
+	for _, v := range rows["events"].([]Event) {
+		if len(encoded(v.Data["healthResults"])) > 10 {
 			found = true
 		}
-		return nil
-	}); e != nil {
-		t.Fatal(e)
 	}
 	if !found {
 		t.Fatal("lost outcome summaries")

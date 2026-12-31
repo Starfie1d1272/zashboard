@@ -111,6 +111,7 @@ type cliCoverage struct {
 	DetailDroppedThrough  string            `json:"detailDroppedThrough"`
 	SummaryDroppedThrough string            `json:"summaryDroppedThrough"`
 	Streams               map[string]stream `json:"streams"`
+	Retention             Data              `json:"retention,omitempty"`
 }
 
 type cliHistoryPage struct {
