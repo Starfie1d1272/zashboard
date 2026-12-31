@@ -452,3 +452,61 @@ func TestDiagnosticRetentionCannotConfirmStaleDenominatorOrHealth(t *testing.T) 
 		}
 	}
 }
+
+func TestAggregateSnapshotSurvivesJournalReplacement(t *testing.T) {
+	h, err := openHistory(t.TempDir(), Backend{ID: "snapshot"}, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := now()
+	point := func(id string, count uint64) row {
+		return h.event("connection", ts, ts, "conn:"+id, Data{"connectionId": id, "start": ts, "download": count, "upload": uint64(1)})
+	}
+	obsolete := point("obsolete", 2)
+	if err = h.commit([]row{point("before", 9), obsolete}, ts); err != nil {
+		t.Fatal(err)
+	}
+	// A globally newer revision after the query window must still suppress
+	// the old row. Create the same legacy revision case as the page test.
+	f, err := os.OpenFile(h.path, os.O_APPEND|os.O_WRONLY, 0600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	when, _ := time.Parse(time.RFC3339Nano, ts)
+	obsolete.Observed = timestamp(when.Add(time.Second))
+	if _, err = appendRawBatch(f, []row{obsolete}); err != nil {
+		f.Close()
+		t.Fatal(err)
+	}
+	f.Close()
+	h, err = openHistory(filepath.Dir(h.path), Backend{ID: "snapshot"}, 1<<20)
+	if err != nil {
+		t.Fatal(err)
+	}
+	snapshot, raw, err := h.connectionSnapshot(context.Background(), aggregateLookback(ts))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err = h.commit([]row{point("after", 15)}, ts); err != nil {
+		t.Fatal(err)
+	}
+	if err = h.compact(nil, nil, ts); err != nil {
+		t.Fatal("compaction blocked by query snapshot", err)
+	}
+	r, err := snapshot.aggregateSnapshot(context.Background(), bytes.NewReader(raw), ts, ts, nil)
+	if err != nil || r["samples"] != 1 || r["storageError"] != false {
+		t.Fatal("old snapshot unreadable", r, err)
+	}
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, err = snapshot.aggregateSnapshot(ctx, bytes.NewReader(raw), ts, ts, nil); err != context.Canceled {
+		t.Fatal("canceled scan did not stop", err)
+	}
+	if _, err = h.aggregateContext(ctx, ts, ts, nil); err != context.Canceled {
+		t.Fatal("canceled query did not stop", err)
+	}
+	r, err = h.aggregateContext(context.Background(), ts, ts, nil)
+	if err != nil || r["samples"] != 2 || r["storageError"] != false {
+		t.Fatal("live query failed after cancellation", r, err)
+	}
+}

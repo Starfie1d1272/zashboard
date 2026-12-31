@@ -3,7 +3,7 @@ package recorder
 import (
 	"context"
 	"errors"
-	"os"
+	"io"
 )
 
 var errJournalScanLimit = errors.New("journal query scan limit")
@@ -22,7 +22,7 @@ func (s *journalScanBudget) check() error {
 	}
 	return s.ctx.Err()
 }
-func (s *journalScanBudget) readFrame(f *os.File, fm journalFrame, id string, visit func(row) error) (journalFrame, error) {
+func (s *journalScanBudget) readFrame(f io.ReaderAt, fm journalFrame, id string, visit func(row) error) (journalFrame, error) {
 	if s == nil {
 		return readFrame(f, fm.offset, fm.size, id, false, visit)
 	}
