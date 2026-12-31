@@ -51,7 +51,7 @@ func TestGroupReceiptOutcomeAndIndependentCleanup(t *testing.T) {
 			w.WriteHeader(500)
 		}
 	})
-	p, c, e := a.target()
+	p, c, e := a.target(context.Background())
 	if e != nil {
 		t.Fatal("missing fixture profile")
 	}

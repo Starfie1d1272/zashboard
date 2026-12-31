@@ -99,7 +99,7 @@ func (a *application) connectionsCommand(ctx context.Context, args []string) res
 			return invalid(op, connectionsHelp)
 		}
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

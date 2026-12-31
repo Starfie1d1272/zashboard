@@ -5,6 +5,7 @@ from pathlib import Path
 from tempfile import TemporaryDirectory
 from threading import Thread
 import json
+import errno
 import os
 import subprocess
 import sys
@@ -16,7 +17,7 @@ TOKEN = "synthetic-value-not-for-output"
 
 
 @contextmanager
-def controller(version, *, secret=None, redirect=None, root_missing=False):
+def controller(version, *, secret=None, redirect=None, root_missing=False, port=0, meta=True):
     methods = []
 
     class Handler(BaseHTTPRequestHandler):
@@ -52,7 +53,7 @@ def controller(version, *, secret=None, redirect=None, root_missing=False):
             self.send_response(200)
             self.send_header('Content-Type', 'application/json')
             self.end_headers()
-            body = {'version': version, 'meta': True} if self.path.endswith('/version') else {'hello': 'mihomo'}
+            body = {'version': version, 'meta': meta} if self.path.endswith('/version') else {'hello': 'mihomo'}
             group = {'name': 'fixture', 'type': 'Selector', 'now': getattr(self.server, 'selected', 'first'),
                      'all': ['first', 'second'], 'history': []}
             if self.path.endswith('/group'):
@@ -73,7 +74,7 @@ def controller(version, *, secret=None, redirect=None, root_missing=False):
                 body = {'providers': {}}
             self.wfile.write(json.dumps(body).encode())
 
-    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as srv:
+    with ThreadingHTTPServer(('127.0.0.1', port), Handler) as srv:
         thread = Thread(target=srv.serve_forever, daemon=True)
         thread.start()
         try:
@@ -96,7 +97,7 @@ def fixture_state():
                 shutil.rmtree(path)
     else:
         with TemporaryDirectory() as tmp:
-            yield Path(tmp).resolve() / 'state'
+            yield (Path(tmp) if sys.platform == 'darwin' else Path(tmp).resolve()) / 'state'
 
 
 with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first), controller('alpha-smart-abcdef0', root_missing=True) as (b, second), controller('unused', redirect=f'{b}/version') as (r, redirected):
@@ -124,6 +125,28 @@ with fixture_state() as state_dir, controller('vA', secret=TOKEN) as (a, first),
     proc = subprocess.run([BINARY, 'status', '--timeout', 'bad', '--json'], env=env,
                           capture_output=True, text=True, encoding='utf-8', timeout=10)
     assert proc.returncode == 2 and not proc.stderr and json.loads(proc.stdout)['error']['code'] == 'usage'
+    # The real default port is bound only by our isolated fixture, never operated
+    # against an existing local Controller when running this suite on a device.
+    try:
+        with controller('v-local', port=9090) as (_, calls):
+            assert invoke('status')['data']['version'] == 'v-local'
+            assert calls == [('/version', None)]
+            assert invoke('groups', 'list')['state'] == 'verified'
+            assert calls[-2:] == [('/version', None), ('/group', None)]
+            assert invoke('profile', 'list')['data']['profiles'] == []
+            assert not state_dir.exists()
+        with controller('not-mihomo', port=9090, meta=False) as (_, calls):
+            assert invoke('groups', 'select', 'fixture', 'first', expect=1)['error']['code'] == 'controller_not_identified'
+            assert calls == [('/version', None)]
+        with controller('v-local', port=9090, secret=TOKEN) as (_, calls):
+            result = invoke('status', expect=1)
+            assert result['error']['code'] == 'unauthorized' and '--token-env' in result['error']['message']
+            assert calls == [('/version', None)]
+    except OSError as exc:
+        if exc.errno not in (errno.EADDRINUSE, 10048):
+            raise
+        print('Default port occupied; isolated loopback fixture skipped', file=sys.stderr)
+
     invoke('profile', 'add', 'a', '--url', f'{a}/controller', '--token-env', 'ZS_TEST_TOKEN')
     invoke('profile', 'add', 'b', '--url', b)
     assert invoke('status', expect=1)['error']['code'] == 'profile_required'

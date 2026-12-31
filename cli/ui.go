@@ -88,7 +88,7 @@ func (a *application) uiCommand(ctx context.Context, args []string) result {
 	}
 	var bootstrap *uiBootstrap
 	if a.profileID != "" {
-		p, c, e := a.target()
+		p, c, e := a.target(ctx)
 		if e != nil {
 			return failed(op, p.ID, e)
 		}

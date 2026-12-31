@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"fmt"
 	"net"
 	"net/url"
@@ -8,6 +9,7 @@ import (
 	"regexp"
 	"sort"
 	"strings"
+	"time"
 )
 
 var profileID = regexp.MustCompile("^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
@@ -80,7 +82,7 @@ func (p profile) validate() *commandError {
 	return nil
 }
 
-func (a *application) target() (profile, *controllerClient, *commandError) {
+func (a *application) target(ctx context.Context) (profile, *controllerClient, *commandError) {
 	s, err := localStore()
 	if err != nil {
 		return profile{}, nil, err
@@ -97,6 +99,9 @@ func (a *application) target() (profile, *controllerClient, *commandError) {
 		id = data.Active
 	}
 	if id == "" {
+		if len(data.Profiles) == 0 {
+			return discoverLocalController(ctx, a.timeout)
+		}
 		return profile{}, nil, failure("profile_required", "Choose a Controller with --profile ID or zashboard profile use ID")
 	}
 	p, ok := data.Profiles[id]
@@ -108,6 +113,31 @@ func (a *application) target() (profile, *controllerClient, *commandError) {
 		a.controllerToken = client.token
 	}
 	return p, client, err
+}
+
+const localControllerURL = "http://127.0.0.1:9090"
+
+func discoverLocalController(ctx context.Context, timeout time.Duration) (profile, *controllerClient, *commandError) {
+	p := profile{ID: "local", Transport: "http", Endpoint: localControllerURL}
+	client, err := newController(p, timeout)
+	if err != nil {
+		return p, nil, err
+	}
+	version, err := client.readVersion(ctx)
+	if err == nil && version.family() == "unknown" {
+		err = failure("controller_not_identified", "The default loopback endpoint did not identify itself as Mihomo")
+	}
+	if err != nil {
+		client.http.CloseIdleConnections()
+		if err.Code == "unauthorized" {
+			err.Message = "The default local Controller requires authentication; use profile add local --url http://127.0.0.1:9090 --token-env MIHOMO_TOKEN, set MIHOMO_TOKEN securely, then use --profile local"
+		} else {
+			err.Message += "; automatic local discovery only checks http://127.0.0.1:9090; use profile add and --profile for a different address or transport"
+		}
+		return p, nil, err
+	}
+	client.discoveredVersion = &version
+	return p, client, nil
 }
 
 func (a *application) profileCommand(args []string) result {

@@ -10,7 +10,7 @@ import (
 )
 
 // Let the CLI create its private state. Hosted Windows temp dirs can inherit
-// shared ACLs, and macOS /var temp paths can be symlinks.
+// shared ACLs, so create a fresh private directory below LocalAppData.
 func isolatedTestState(t *testing.T) string {
 	t.Helper()
 	if runtime.GOOS == "windows" {
@@ -26,7 +26,11 @@ func isolatedTestState(t *testing.T) string {
 		t.Cleanup(func() { _ = os.RemoveAll(dir) })
 		return dir
 	}
-	dir, e := filepath.EvalSymlinks(t.TempDir())
+	dir := t.TempDir()
+	if runtime.GOOS == "darwin" {
+		return filepath.Join(dir, "state")
+	}
+	dir, e := filepath.EvalSymlinks(dir)
 	if e != nil {
 		t.Fatal(e)
 	}

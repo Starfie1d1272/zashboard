@@ -228,7 +228,7 @@ func (a *application) providersCommand(ctx context.Context, args []string) resul
 	default:
 		return invalid("providers", providersHelp)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
@@ -372,7 +372,7 @@ func providerSamples(before, after providerResource, started time.Time) (map[str
 }
 
 func (a *application) providerHealthcheck(ctx context.Context, op, name string) result {
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

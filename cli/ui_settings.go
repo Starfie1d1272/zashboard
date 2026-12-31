@@ -392,7 +392,7 @@ func (a *application) uiSettingsCommand(ctx context.Context, args []string) resu
 		}
 	}
 
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

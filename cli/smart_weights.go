@@ -21,7 +21,7 @@ func (a *application) smartWeights(ctx context.Context, args []string) result {
 	if len(args) > 1 || (len(args) == 1 && args[0] == "") {
 		return invalid(op, smartWeightsHelp)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

@@ -206,7 +206,7 @@ func (a *application) coreCheckUpdate(ctx context.Context, args []string) result
 	if len(args) != 0 {
 		return invalid(op, coreUpdateCheckHelp)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

@@ -143,7 +143,7 @@ func (a *application) providerUpdateBatch(ctx context.Context, op, kind string, 
 	if e != nil || len(flags) != 0 {
 		return invalid(op, providersHelp)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

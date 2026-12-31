@@ -270,7 +270,7 @@ func (a *application) connectionSelectionCommand(ctx context.Context, args []str
 			return invalid(op, connectionsHelp)
 		}
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

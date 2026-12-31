@@ -17,9 +17,15 @@ Match the SHA-256 in the build's `SHA256SUMS` before renaming: `sha256sum FILE` 
 ~~~sh
 zashboard --json version
 zashboard --json capabilities --local
+zashboard --json status
+zashboard --json capabilities
+~~~
+
+With no saved profiles, live Controller commands check only the default local HTTP endpoint at `127.0.0.1:9090` and require a valid Mihomo version response. This transient target is reported as `local`; it is not saved, does not read private core configuration, and sends no credentials. For an authenticated or non-default Controller, configure a named profile using a secure environment variable (omit `--token-env` only if authentication is not required):
+
+~~~sh
 zashboard profile add local --url http://127.0.0.1:9090 --token-env MIHOMO_TOKEN
 zashboard --profile local --json status
-zashboard --profile local --json capabilities
 ~~~
 
 Open the dashboard on demand with `zashboard --profile local ui serve`, or export it with `zashboard ui export DIRECTORY`. Lite ZIPs remain standalone static dashboards; their existing Mihomo UI update URLs are unchanged.
@@ -41,7 +47,7 @@ Provide the credential in the named process environment using your secret manage
 
 Use `zashboard --json capabilities --local` to obtain the installed build, edition and command help inventory offline, without reading any profile or contacting a Controller. This inventory does not establish actual Controller or Recorder support.
 
-Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the actual OS account's LocalAppData. The directory must be private, and ancestors must not grant untrusted principals the ability to modify or replace the path. A private leaf beneath a shared Temp directory is insufficient. Profiles are not activated by adding them. Explicitly specify `--profile ID` or set your persistent choice with `profile use ID`. For changing an authenticated endpoint, select its authentication again explicitly.
+Use `--socket /absolute/path` for a Unix Controller socket, or `--pipe '\\.\pipe\NAME'` for a Windows Controller pipe. CLI state uses the user's configuration directory (LocalAppData on Windows). To isolate a task, set `ZASHBOARD_CONFIG_DIR` to a private absolute directory; on Windows it must be beneath the actual OS account's LocalAppData. The directory must be private, and ancestors must not grant untrusted principals the ability to modify or replace the path. On Windows a private leaf beneath a shared Temp directory is insufficient. On macOS both the standard private TMPDIR and user-owned private children of /tmp are accepted, while user-controlled symlinks and unsafe ancestors are rejected. Profiles are not activated by adding them. Once any profiles exist, explicitly specify `--profile ID` or set your persistent choice with `profile use ID`; the CLI never falls back from a configured or explicitly requested target. For changing an authenticated endpoint, select its authentication again explicitly.
 
 For an isolated Windows PowerShell task, choose a fresh direct child of the account's LocalAppData and let the CLI create it. Do not change the ACL of existing shared directories to make the check pass:
 
@@ -94,7 +100,7 @@ The Full CLI does not change Controller settings merely by opening a dashboard. 
 
 ## Shared dashboard settings
 
-Both CLI editions support `ui settings get`, `put` (JSON on stdin), `import FILE`, `export NEW_FILE` and `delete` against the selected Controller's single `/storage/zashboard` value. Resolve the target explicitly or through the active profile, as with other Controller commands.
+Both CLI editions support `ui settings get`, `put` (JSON on stdin), `import FILE`, `export NEW_FILE` and `delete` against the selected Controller's single `/storage/zashboard` value. Resolve the target through the same selection rules as other Controller commands.
 
 - `get --json` returns a GUI-compatible map under `data.settings`, plus `present` and the number of omitted fields. `export` writes just that map into a new file without overwriting.
 - `put` and `import` merge recognized portable settings with the current value, and confirm the complete effective map by GET. Unsupported existing ordinary GUI config scalars are retained with their original JSON types and never shown or exported. Unknown or unsafe new input, non-config stored keys, credential fields, or non-scalar stored values block the merge without a write. Readback compares the full object, including opaque untouched values.
