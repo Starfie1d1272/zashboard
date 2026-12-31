@@ -144,7 +144,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				fail(w, 400, "provider_target_and_valid_window_required")
 				return
 			}
-			reply(w, 200, h.diagnose(provider, target, asOf, fresh))
+			reply(w, 200, h.diagnoseContext(r.Context(), provider, target, asOf, fresh))
 			return
 		}
 		from, to := q.Get("from"), q.Get("to")
@@ -190,7 +190,7 @@ func (s service) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			reply(w, 200, v)
 			return
 		}
-		res, e := h.page(from, to, q.Get("kind"), q.Get("cursor"), limit, filters)
+		res, e := h.pageContext(r.Context(), from, to, q.Get("kind"), q.Get("cursor"), limit, filters)
 		if e != nil {
 			if errors.Is(e, errInvalidCursor) {
 				fail(w, 400, "invalid_cursor")

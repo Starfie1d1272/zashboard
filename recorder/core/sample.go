@@ -130,7 +130,7 @@ func (h *history) proxy(out *[]row, p proxy, providerName, ts string) {
 			return
 		}
 		t, _ := time.Parse(time.RFC3339Nano, ts)
-		if at < timestamp(t.Add(-7*24*time.Hour)) {
+		if at < timestamp(t.Add(-90*24*time.Hour)) {
 			return
 		}
 		d := Data{"node": name, "delayMs": s.Delay, "success": s.Delay > 0}

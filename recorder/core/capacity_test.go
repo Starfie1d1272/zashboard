@@ -2,7 +2,6 @@ package recorder
 
 import (
 	"fmt"
-	"os"
 	"runtime"
 	"sort"
 	"testing"
@@ -36,7 +35,7 @@ func BenchmarkFourSyntheticDays(t *testing.B) {
 					t.Fatal(e)
 				}
 				if tick%288 == 287 {
-					t.Logf("budgetMiB=%d syntheticDay=%d disk=%d rows=%d droppedThrough=%s", budget>>20, tick/288+1, h.size, h.rowCount, h.oldestDropped)
+					t.Logf("budgetMiB=%d syntheticDay=%d disk=%d rows=%d droppedThrough=%s", budget>>20, tick/288+1, h.totalBytes(), h.rowCount, h.oldestDropped)
 				}
 			}
 			runtime.GC()
@@ -53,7 +52,7 @@ func BenchmarkFourSyntheticDays(t *testing.B) {
 			}
 			sort.Slice(lat, func(i, j int) bool { return lat[i] < lat[j] })
 			t.Logf("budgetMiB=%d retained Go heap=%d MiB single-result query p50=%s p98=%s", budget>>20, ms.HeapAlloc>>20, lat[25], lat[49])
-			if f, e := os.Stat(h.path); e != nil || f.Size() > budget {
+			if h.totalBytes() > budget {
 				t.Fatal("over budget")
 			}
 		}

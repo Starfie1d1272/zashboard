@@ -56,10 +56,7 @@ func TestLocalJournalBenchmark(t *testing.T) {
 		t.Fatal(e)
 	}
 	migration := time.Since(st)
-	stat, e := os.Stat(h.path)
-	if e != nil {
-		t.Fatal(e)
-	}
+	physical := h.totalBytes()
 	h = nil
 	runtime.GC()
 	st = time.Now()
@@ -106,7 +103,7 @@ func TestLocalJournalBenchmark(t *testing.T) {
 		}
 		cursor = next
 	}
-	t.Logf("originalBytes=%d activeJournalBytes=%d migrationOrFirstOpen=%s reopen=%s heapAfterGC=%d bytes %v page100P50=%s max=%s count=%d fullPagination=%s", n, stat.Size(), migration, startup, ms.HeapAlloc, rss, timings[5], timings[9], count, time.Since(start))
+	t.Logf("originalBytes=%d activeJournalBytes=%d migrationOrFirstOpen=%s reopen=%s heapAfterGC=%d bytes %v page100P50=%s max=%s count=%d fullPagination=%s", n, physical, migration, startup, ms.HeapAlloc, rss, timings[5], timings[9], count, time.Since(start))
 }
 
 func TestLocalAggregateBenchmark(t *testing.T) {
@@ -144,12 +141,12 @@ func TestLocalAggregateBenchmark(t *testing.T) {
 		t.Fatal(e)
 	}
 	from, to := "", ""
-	for _, f := range h.frames {
-		if from == "" || f.min < from {
-			from = f.min
+	for _, g := range h.frameGroups() {
+		if from == "" || g.meta.Min < from {
+			from = g.meta.Min
 		}
-		if f.max > to {
-			to = f.max
+		if g.meta.Max > to {
+			to = g.meta.Max
 		}
 	}
 	begin := time.Now()
@@ -264,14 +261,14 @@ func TestLocalCompactionPressureBenchmark(t *testing.T) {
 			id := fmt.Sprintf("conn-%d-%d", i, j)
 			batch = append(batch, h.event("connection", ts, ts, "conn:"+id, Data{"connectionId": id, "start": ts, "chains": []string{"JP", "AI"}, "providerChains": []string{"airport", ""}, "processPath": label.String(), "download": i * j, "upload": i}))
 		}
-		old := h.size
+		old := h.totalBytes()
 		if e = h.commit(batch, ts); e != nil {
 			t.Fatal(e)
 		}
-		if h.size < old {
+		if h.totalBytes() < old {
 			compactions++
 		}
-		if h.size > 8<<20 {
+		if h.totalBytes() > 8<<20 {
 			t.Fatal("over physical cap")
 		}
 		if compactions >= 2 {
@@ -341,15 +338,19 @@ func TestLocalMigrationSpaceReclaim(t *testing.T) {
 	count := h.rowCount
 	total := func() int64 {
 		var n int64
-		entries, _ := os.ReadDir(dir)
-		for _, entry := range entries {
+		_ = filepath.WalkDir(dir, func(_ string, entry os.DirEntry, e error) error {
+			if e != nil {
+				return e
+			}
 			if entry.Type().IsRegular() {
 				st, e := entry.Info()
-				if e == nil {
-					n += st.Size()
+				if e != nil {
+					return e
 				}
+				n += st.Size()
 			}
-		}
+			return nil
+		})
 		return n
 	}
 	migratedTotal := total()

@@ -1,13 +1,11 @@
 package recorder
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"math"
-	"os"
 	"sort"
 	"strconv"
 	"time"
@@ -15,6 +13,9 @@ import (
 
 // Exact match against *observed* connection chain, never Smart.now.
 func matchEvent(v row, filters map[string]string) bool {
+	if len(filters) == 0 {
+		return true
+	}
 	var chain, providers []string
 	if v.Kind == "connection" {
 		jsonUnmarshalStrings(v.Data["chains"], &chain)
@@ -108,54 +109,12 @@ func (h *history) aggregateContext(ctx context.Context, from, to string, filters
 		return nil, errors.New("aggregate already running")
 	}
 	defer h.aggregating.Unlock()
-	snapshot, raw, err := h.connectionSnapshot(ctx, aggregateLookback(from, intervalSeconds...))
+	snapshot, release, err := h.snapshot(ctx)
 	if err != nil {
 		return nil, err
 	}
-	return snapshot.aggregateSnapshot(ctx, bytes.NewReader(raw), from, to, filters, intervalSeconds...)
-}
-
-func (h *history) connectionSnapshot(ctx context.Context, lookback string) (*history, []byte, error) {
-	h.Lock()
-	defer h.Unlock()
-	if err := ctx.Err(); err != nil {
-		return nil, nil, err
-	}
-	if h.indexError != nil {
-		return nil, nil, h.indexError
-	}
-	// Copy compressed journal bytes before releasing the lock. Windows
-	// cannot replace an open destination with MoveFileEx, even with
-	// delete sharing. The snapshot never creates another archive on disk.
-	f, err := os.Open(h.path)
-	if err != nil {
-		return nil, nil, err
-	}
-	defer f.Close()
-	// Retain all frames that could contain a canonical revision, including
-	// revisions observed after the requested upper bound.
-	snapshot := &history{id: h.id, budget: h.budget, oldestDropped: h.oldestDropped, summaryDropped: h.summaryDropped, storageError: h.storageError}
-	var size int64
-	for _, frame := range h.frames {
-		if frame.max >= lookback {
-			snapshot.frames = append(snapshot.frames, frame)
-			size += frame.size
-		}
-	}
-	raw := make([]byte, size)
-	var offset int64
-	for i := range snapshot.frames {
-		if err := ctx.Err(); err != nil {
-			return nil, nil, err
-		}
-		frame := &snapshot.frames[i]
-		if _, err = f.ReadAt(raw[offset:offset+frame.size], frame.offset); err != nil {
-			return nil, nil, err
-		}
-		frame.offset = offset
-		offset += frame.size
-	}
-	return snapshot, raw, nil
+	defer release()
+	return snapshot.aggregateSnapshot(ctx, snapshot.reader, from, to, filters, intervalSeconds...)
 }
 
 func aggregateGrace(intervalSeconds ...int) time.Duration {

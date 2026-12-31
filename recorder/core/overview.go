@@ -33,26 +33,17 @@ func (h *history) overview(ctx context.Context, end time.Time, interval int) (Da
 	return h.overviewWithBudget(ctx, end, interval, 4096, 32<<20)
 }
 func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interval, frameLimit int, byteLimit int64) (Data, error) {
-	// Avoid adding an unbounded request queue to the journal owner. The same
-	// deadline governs wait, candidate inspection, canonical lookup and decoding.
 	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
-	ticker := time.NewTicker(10 * time.Millisecond)
-	defer ticker.Stop()
-	for {
-		if e := ctx.Err(); e != nil {
-			return nil, e
-		}
-		if h.TryLock() {
-			break
-		}
-		select {
-		case <-ctx.Done():
-			return nil, ctx.Err()
-		case <-ticker.C:
-		}
+	view, release, e := h.snapshot(ctx)
+	if e != nil {
+		return nil, e
 	}
-	defer h.Unlock()
+	defer release()
+	return view.overviewSnapshot(ctx, end, interval, frameLimit, byteLimit)
+}
+
+func (h *history) overviewSnapshot(ctx context.Context, end time.Time, interval, frameLimit int, byteLimit int64) (Data, error) {
 	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit}
 	queryLimited := false
 	var scanErr error
@@ -65,18 +56,18 @@ func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interva
 	}
 	candidates := func(match func(journalFrame) bool) ([]journalFrame, error) {
 		var result []journalFrame
-		for i := len(h.frames) - 1; i >= 0; i-- {
+		e := h.eachFrame(match, true, func(f journalFrame) error {
 			if e := scan.check(); e != nil {
-				return nil, e
-			}
-			f := h.frames[i]
-			if !match(f) {
-				continue
+				return e
 			}
 			if len(result) >= frameLimit {
-				return nil, errJournalScanLimit
+				return errJournalScanLimit
 			}
 			result = append(result, f)
+			return nil
+		})
+		if e != nil {
+			return nil, e
 		}
 		return result, nil
 	}
@@ -312,5 +303,5 @@ func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interva
 	} else if storageError {
 		points[len(points)-1].Incomplete = true
 	}
-	return Data{"version": 1, "backendId": h.id, "asOf": asOf, "bucketSeconds": int(overviewBucket / time.Second), "scope": "latest-provider-node-target-per-window", "trend": points, "current": points[len(points)-1], "medianMs": median, "coverage": Data{"lastPollAt": h.pollAt, "streams": streams, "intervalSeconds": interval, "storageError": storageError, "recording": recording, "queryLimited": queryLimited}}, nil
+	return Data{"version": 1, "backendId": h.id, "asOf": asOf, "bucketSeconds": int(overviewBucket / time.Second), "scope": "latest-provider-node-target-per-window", "trend": points, "current": points[len(points)-1], "medianMs": median, "coverage": Data{"lastPollAt": h.pollAt, "streams": streams, "intervalSeconds": interval, "storageError": storageError, "recording": recording, "queryLimited": queryLimited, "retention": h.retentionStatus()}}, nil
 }

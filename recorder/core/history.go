@@ -3,11 +3,13 @@ package recorder
 import (
 	"bytes"
 	"container/heap"
+	"context"
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"io"
+	"math"
 	"os"
 	"path/filepath"
 	"sort"
@@ -61,6 +63,16 @@ func metadataHash(d Data) [32]byte {
 type history struct {
 	sync.Mutex
 	aggregating                   sync.Mutex
+	segments                      []segmentMeta
+	seq                           int64
+	legacyActive                  bool
+	reader                        *segmentReader
+	readers                       int
+	frameCacheSeq                 int64
+	frameCacheValid               bool
+	frameCache                    []journalFrame
+	revisionFloors                map[string]revisionFloor
+	snapshotBytes                 int64
 	id, path                      string
 	budget, size                  int64
 	frames                        []journalFrame
@@ -118,8 +130,33 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	}
 	legacy := filepath.Join(dir, b.ID+".jsonl")
 	h := &history{id: b.ID, path: filepath.Join(dir, b.ID+".journal"), budget: max, secrets: []string{b.Secret, b.Read, b.Receipt}}
+	if e := finishLegacySegments(h.path, b.ID); e != nil {
+		return nil, e
+	}
+	cleanupSegmentMigration(h.path, b.ID)
+	var e error
+	h.segments, e = listSegments(h.path, b.ID)
+	if e != nil {
+		return nil, e
+	}
+	if len(h.segments) > 0 {
+		h.seq = h.segments[len(h.segments)-1].Seq + 1
+	}
 	if _, e := os.Stat(h.path); os.IsNotExist(e) {
-		if _, e = os.Stat(legacy); e == nil {
+		if len(h.segments) > 0 {
+			f, se := os.Open(segmentPath(h.segmentDir(), h.segments[len(h.segments)-1].Seq))
+			if se != nil {
+				return nil, se
+			}
+			ident, se := journalIdentity(f)
+			f.Close()
+			if se != nil {
+				return nil, se
+			}
+			if se = createJournal(h.path, ident); se != nil {
+				return nil, se
+			}
+		} else if _, e = os.Stat(legacy); e == nil {
 			if e = migrateJournal(h.path, legacy, b.ID, max); e != nil {
 				return nil, e
 			}
@@ -149,7 +186,8 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	if e != nil {
 		return nil, e
 	}
-	if st.Size() > max {
+	h.legacyActive = len(h.segments) == 0 && st.Size() > int64(journalHeaderSize)
+	if st.Size()+h.archiveBytes()+supportBytes(h.path) > max {
 		return nil, errors.New("journal exceeds budget; increase budget to reopen offline without losing history")
 	}
 	h.frames, h.size, e = scanFrames(f, b.ID, true, nil)
@@ -172,11 +210,16 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 		// Close before rename on Windows. A crash before publication leaves
 		// the original torn tail, so the next startup still detects the gap.
 		f.Close()
-		if h.size+int64(payload.Len()) <= h.budget {
-			if e = h.repairTail(payload.Bytes()); e != nil {
-				return nil, e
-			}
-		} else if e = h.compact([]row{v}, payload.Bytes(), ts); e != nil {
+		if h.totalBytes()+int64(payload.Len()) > h.budget {
+			return nil, errors.New("increase budget to recover torn tail without losing history")
+		}
+		if e = h.repairTail(payload.Bytes()); e != nil {
+			return nil, e
+		}
+	}
+	if h.legacyActive && h.size > h.activeLimit() {
+		f.Close()
+		if e = h.migrateLegacySegments(); e != nil {
 			return nil, e
 		}
 	}
@@ -255,33 +298,27 @@ func newer(a, b rowVersion) bool {
 	return a.observed > b.observed || (a.observed == b.observed && (a.offset > b.offset || (a.offset == b.offset && a.ordinal > b.ordinal)))
 }
 func (h *history) latest(id string) (row, bool, error) {
-	f, e := os.Open(h.path)
+	f, close, e := h.openReader()
 	if e != nil {
 		return row{}, false, e
 	}
-	defer f.Close()
+	defer close()
 	var best row
 	exists := false
 	hash := lookupHash(id)
-	for i := len(h.frames) - 1; i >= 0; i-- {
-		fm := h.frames[i]
-		if exists && fm.max < best.Observed {
-			continue
-		}
-		if !fm.maybe(hash) {
-			continue
-		}
-		if _, e = readFrame(f, fm.offset, fm.size, h.id, false, func(v row) error {
-			if v.ID == id && (!exists || newer(versionOf(v), versionOf(best))) {
+	e = h.eachFrame(func(fm journalFrame) bool {
+		return (!exists || fm.max >= best.Observed) && fm.maybe(hash)
+	}, true, func(fm journalFrame) error {
+		_, err := readFrame(f, fm.offset, fm.size, h.id, false, func(v row) error {
+			if v.ID == id && v.Observed >= h.revisionFloors[id].Observed && (!exists || newer(versionOf(v), versionOf(best))) {
 				best = v
 				exists = true
 			}
 			return nil
-		}); e != nil {
-			return row{}, false, e
-		}
-	}
-	return best, exists, nil
+		})
+		return err
+	})
+	return best, exists, e
 }
 func (h *history) localLatest(f io.ReaderAt, fm journalFrame) (map[string]rowVersion, error) {
 	return h.localLatestBounded(f, fm, nil)
@@ -302,45 +339,78 @@ func (h *history) localLatestBounded(f io.ReaderAt, fm journalFrame, scan *journ
 func (h *history) canonical(f io.ReaderAt, v row, local map[string]rowVersion) (bool, error) {
 	return h.canonicalBounded(f, v, local, nil)
 }
+
+var errFrameFound = errors.New("frame search complete")
+
 func (h *history) canonicalBounded(f io.ReaderAt, v row, local map[string]rowVersion, scan *journalScanBudget) (bool, error) {
 	version := versionOf(v)
+	if v.Observed < h.revisionFloors[v.ID].Observed {
+		return false, nil
+	}
 	if old, ok := local[v.ID]; ok && newer(old, version) {
 		return false, nil
 	}
-	hash := lookupHash(v.ID)
-	for i, fm := range h.frames {
-		if scan != nil && i%64 == 0 {
-			if e := scan.check(); e != nil {
-				return false, e
+	// Rows generated after the legacy segment was sealed are immutable:
+	// commit rejects duplicate event IDs; operation receipts are the only
+	// intentionally revised identity. Legacy/custom IDs still use exact
+	// global revision checks, including revisions outside the time window.
+	seq := v.frameOffset / segmentStride
+	legacy := h.legacyActive
+	if seq != h.seq {
+		legacy = true
+		for _, m := range h.segments {
+			if m.Seq == seq {
+				legacy = m.Legacy
+				break
 			}
 		}
-		if fm.offset == v.frameOffset || fm.max < v.Observed || (fm.max == v.Observed && fm.offset < v.frameOffset) || !fm.maybe(hash) {
-			continue
+	}
+	generated := v.ID == digest(h.id+"|"+v.Kind+"|"+v.Key+"|"+v.At+"|"+string(encoded(v.Data)))
+	if !legacy && v.Kind != "operation" && generated {
+		return true, nil
+	}
+	hash := lookupHash(v.ID)
+	e := h.eachFrame(func(fm journalFrame) bool {
+		// Generated IDs include the original measurement time. A legacy
+		// row with a custom ID may still revise any ID, so those frames
+		// require the same exact global lookup regardless of its At range.
+		return fm.max >= v.Observed && (!generated || fm.customIDs || fm.minAt == "" || (v.At >= fm.minAt && v.At <= fm.maxAt)) && fm.maybe(hash)
+	}, false, func(fm journalFrame) error {
+		if e := scan.check(); e != nil {
+			return e
+		}
+		if fm.offset == v.frameOffset || (fm.max == v.Observed && fm.offset < v.frameOffset) {
+			return nil
 		}
 		found := false
-		if _, e := scan.readFrame(f, fm, h.id, func(other row) error {
+		_, e := scan.readFrame(f, fm, h.id, func(other row) error {
 			if other.ID == v.ID && newer(versionOf(other), version) {
 				found = true
 			}
 			return nil
-		}); e != nil {
-			return false, e
+		})
+		if e != nil {
+			return e
 		}
 		if found {
-			return false, nil
+			return errFrameFound
 		}
+		return nil
+	})
+	if errors.Is(e, errFrameFound) {
+		return false, nil
 	}
-	return true, nil
+	return e == nil, e
 }
 func (h *history) walkCanonical(frames []journalFrame, visit func(row) error, masks ...uint16) error {
 	return h.walkCanonicalBounded(frames, visit, nil, masks...)
 }
 func (h *history) walkCanonicalBounded(frames []journalFrame, visit func(row) error, scan *journalScanBudget, masks ...uint16) error {
-	f, e := os.Open(h.path)
+	f, close, e := h.openReader()
 	if e != nil {
 		return e
 	}
-	defer f.Close()
+	defer close()
 	for _, fm := range frames {
 		if e := scan.check(); e != nil {
 			return e
@@ -396,56 +466,52 @@ func (h *history) has(v row) bool {
 	if _, exists := h.recent[hash]; exists {
 		return true
 	}
-	// Every candidate frame is checked exactly on disk. The bounded recent
-	// cache absorbs recurring controller history; per-frame Bloom filters
-	// avoid scanning frames for new IDs without risking false duplicates.
-	var f *os.File
+	var f *segmentReader
+	var close func()
 	defer func() {
-		if f != nil {
-			f.Close()
+		if close != nil {
+			close()
 		}
 	}()
-	for i := len(h.frames) - 1; i >= 0; i-- {
-		fm := h.frames[i]
+	e := h.eachFrame(func(fm journalFrame) bool {
 		if fm.kinds&kindBit(v.Kind) == 0 {
-			continue
+			return false
 		}
-		// A health ID is bound to the original measurement time; other
-		// ordinary event IDs are bound to the observer time. This rejects
-		// an unrelated frame before touching its Bloom filter.
 		if v.Kind == "health" {
 			if v.At < fm.healthMinAt || v.At > fm.healthMaxAt {
-				continue
+				return false
 			}
 		} else if v.At == v.Observed && v.At > fm.max {
-			continue
+			return false
 		}
-		if !fm.maybe(hash) {
-			continue
-		}
+		return fm.maybe(hash)
+	}, true, func(fm journalFrame) error {
 		if f == nil {
 			var e error
-			f, e = os.Open(h.path)
+			f, close, e = h.openReader()
 			if e != nil {
-				h.readError = e
-				return false
+				return e
 			}
 		}
 		found := false
-		_, e := readFrame(f, fm.offset, fm.size, h.id, false, func(existing row) error {
-			if existing.ID == v.ID {
-				found = true
-			}
+		_, e := readFrame(f, fm.offset, fm.size, h.id, false, func(other row) error {
+			found = found || other.ID == v.ID
 			return nil
 		})
 		if e != nil {
-			h.readError = e
-			return false
+			return e
 		}
 		if found {
-			h.cache(hash)
-			return true
+			return errFrameFound
 		}
+		return nil
+	})
+	if errors.Is(e, errFrameFound) {
+		h.cache(hash)
+		return true
+	}
+	if e != nil {
+		h.readError = e
 	}
 	return false
 }
@@ -485,9 +551,44 @@ func (h *history) index() error {
 			latest = f.max
 		}
 	}
+	for _, m := range h.segments {
+		if m.Max > latest {
+			latest = m.Max
+		}
+	}
 	t, _ := time.Parse(time.RFC3339Nano, latest)
 	connectionFloor := timestamp(t.Add(-5 * time.Minute))
-	return h.walk(h.frames, func(v row) error { h.track(v, v.Observed >= connectionFloor); return nil })
+	if !h.restoreCheckpoint() && len(h.segments) > 0 {
+		reader, close, e := h.openReader()
+		if e != nil {
+			return e
+		}
+		defer close()
+		for _, m := range h.segments {
+			fs, e := h.groupFrames(frameGroup{meta: m})
+			if e != nil {
+				return e
+			}
+			for _, fm := range fs {
+				if _, e = readFrame(reader, fm.offset, fm.size, h.id, false, func(v row) error { h.track(v, v.Observed >= connectionFloor); return nil }); e != nil {
+					return e
+				}
+			}
+		}
+		h.saveCheckpoint()
+	}
+	if e := h.walk(h.frames, func(v row) error { h.track(v, v.Observed >= connectionFloor); return nil }); e != nil {
+		return e
+	}
+	if e := h.loadRetention(); e != nil {
+		return e
+	}
+	for k, v := range h.last {
+		if v.Observed <= h.oldestDropped {
+			delete(h.last, k)
+		}
+	}
+	return nil
 }
 func (h *history) track(r row, keepConnection bool) {
 	h.rowCount++
@@ -611,7 +712,7 @@ func (h *history) commit(out []row, ts string) error {
 		if seen[v.ID] || h.has(v) {
 			continue
 		}
-		if len(encoded(v))+1 > min(int(h.budget/3), frameRawLimit) {
+		if len(encoded(v))+1 > int(min(h.budget/3, int64(frameRawLimit))) {
 			dropped[v.Kind]++
 			if v.Kind == "provider" {
 				name, _ := v.Data["provider"].(string)
@@ -649,20 +750,24 @@ func (h *history) commit(out []row, ts string) error {
 		}
 		return h.commit(batch[mid:], ts)
 	}
-	t, _ := time.Parse(time.RFC3339Nano, ts)
-	detail := timestamp(t.Add(-7 * 24 * time.Hour))
-	expired := false
-	if h.day != ts[:10] {
-		summaryCut := timestamp(t.Add(-90 * 24 * time.Hour))
-		for _, f := range h.frames {
-			if (f.kinds != kindBit("summary") && f.max < detail) || (f.kinds == kindBit("summary") && f.max < summaryCut) {
-				expired = true
-				break
-			}
+	if h.shouldSeal(int64(payload.Len()), ts) || (h.size+int64(payload.Len()) > h.budget && len(h.frames) > 0) {
+		if e := h.sealActive(); e != nil {
+			return e
 		}
 	}
-	if h.size+int64(payload.Len()) > h.budget || expired {
-		return h.compact(batch, payload.Bytes(), ts)
+	preserved, e := h.expireSegments(ts, int64(payload.Len()))
+	if e != nil {
+		return e
+	}
+	if len(preserved) > 0 {
+		batch = append(preserved, batch...)
+		payload.Reset()
+		if _, e = appendRawBatch(&payload, batch); e != nil {
+			return e
+		}
+		if h.totalBytes()+int64(payload.Len()) > h.budget {
+			return errors.New("retained evidence exceeds reserved budget")
+		}
 	}
 	h.day = ts[:10]
 	if payload.Len() == 0 {
@@ -706,318 +811,6 @@ func (h *history) commit(out []row, ts string) error {
 	return nil
 }
 
-func (h *history) compact(batch []row, payload []byte, ts string) error {
-	t, _ := time.Parse(time.RFC3339Nano, ts)
-	detail := timestamp(t.Add(-7 * 24 * time.Hour))
-	summaryCut := timestamp(t.Add(-90 * 24 * time.Hour))
-	// Reclaim whole immutable blocks once under pressure, leaving headroom.
-	// Keep the latest detail and retain sparse actions/failures from evicted
-	// recent blocks within a separate bounded reserve.
-	var ordered = append([]journalFrame{}, h.frames...)
-	sort.SliceStable(ordered, func(i, j int) bool { return ordered[i].max > ordered[j].max })
-	used := int64(journalHeaderSize + len(payload))
-	if used > h.budget {
-		return errors.New("batch alone exceeds physical journal budget")
-	}
-	keep := map[int64]bool{}
-	var evict []journalFrame
-	for _, f := range ordered {
-		if f.max >= detail && f.kinds != kindBit("summary") && used+f.size <= h.budget*3/4 {
-			keep[f.offset] = true
-			used += f.size
-		} else {
-			evict = append(evict, f)
-		}
-	}
-	type agg struct {
-		dayRollup
-		count   int
-		through string
-		counts  map[string]int
-		floors  map[string]string
-	}
-	sums := map[string]*agg{}
-	var priority [][]byte
-	var priorityBytes int64
-	priorityLimit := min(h.budget/8, int64(1<<20))
-	pinned := map[string]bool{}
-	// Sparse receipts, selections, provider membership and coverage
-	// incidents cannot be displaced by a flood of health failures.
-	routePinned := map[string]bool{}
-	for pass := 0; pass < 3; pass++ {
-		limit := priorityLimit
-		if pass == 1 {
-			limit = priorityBytes + (priorityLimit-priorityBytes)*2/3
-		}
-		if e := h.walkCanonical(evict, func(v row) error {
-			if v.Observed < detail || pinned[v.ID] {
-				return nil
-			}
-			var route string
-			switch pass {
-			case 0:
-				if !important(v) || v.Kind == "health" {
-					return nil
-				}
-			case 1:
-				if v.Kind != "health" || !important(v) {
-					return nil
-				}
-			case 2:
-				if v.Kind != "connection" {
-					return nil
-				}
-				route = digest(string(encoded([]any{v.Data["chains"], v.Data["providerChains"], v.Data["rule"]})))
-				if routePinned[route] {
-					return nil
-				}
-			}
-			line := encoded(v)
-			n := int64(len(line) + 1)
-			if priorityBytes+n <= limit {
-				priority = append(priority, line)
-				priorityBytes += n
-				pinned[v.ID] = true
-				if route != "" {
-					routePinned[route] = true
-				}
-			}
-			return nil
-		}); e != nil {
-			return e
-		}
-	}
-	err := h.walkCanonical(evict, func(v row) error {
-		if v.Observed < summaryCut {
-			return nil
-		}
-		if pinned[v.ID] {
-			return nil
-		}
-		d := v.Observed[:10]
-		if v.Kind == "summary" {
-			d = v.At[:10]
-		}
-		a := sums[d]
-		if a == nil {
-			a = &agg{counts: map[string]int{}, floors: map[string]string{}}
-			sums[d] = a
-		}
-		a.ingest(v)
-		if v.Kind == "summary" {
-			var counts map[string]int
-			_ = json.Unmarshal(encoded(v.Data["counts"]), &counts)
-			for k, n := range counts {
-				a.counts[k] += n
-				a.count += n
-			}
-			var floors map[string]string
-			_ = json.Unmarshal(encoded(v.Data["healthFloors"]), &floors)
-			for k, value := range floors {
-				if current, exists := a.floors[k]; value > current && (exists || len(a.floors) < 2048) {
-					a.floors[k] = value
-				}
-			}
-			if s, _ := v.Data["detailDroppedThrough"].(string); s > a.through {
-				a.through = s
-			}
-		} else {
-			label := v.Kind
-			if v.Kind == "health" && v.Data["retentionUncertain"] == true {
-				label = "healthReplayUncertain"
-			}
-			a.counts[label]++
-			a.count++
-			if v.Kind == "health" && v.Key != "" {
-				if current, exists := a.floors[v.Key]; v.At > current && (exists || len(a.floors) < 2048) {
-					a.floors[v.Key] = v.At
-				}
-			}
-			if v.Observed > a.through {
-				a.through = v.Observed
-			}
-		}
-		return nil
-	})
-	if err != nil {
-		return err
-	}
-	var summaries []row
-	for d, a := range sums {
-		if a.count == 0 {
-			continue
-		}
-		data := Data{"counts": a.counts, "detailDroppedThrough": a.through}
-		if len(a.floors) > 0 && a.through >= detail {
-			data["healthFloors"] = a.floors
-		}
-		a.finish(data)
-		summaries = append(summaries, h.event("summary", d+"T00:00:00.000000000Z", a.through, "", data))
-	}
-	sort.Slice(summaries, func(i, j int) bool { return summaries[i].Observed > summaries[j].Observed })
-	var extra bytes.Buffer
-	if _, e := appendEncodedBatch(&extra, priority); e != nil {
-		return e
-	}
-	// Summaries are bounded by actual compressed bytes too. Preserve the
-	// latest rollups; report any rollup loss explicitly rather than
-	// indefinitely blocking new observations when 90 days do not fit.
-	summaryDropped := h.summaryDropped
-	detailDropped := h.oldestDropped
-	for _, v := range summaries {
-		if cut, _ := v.Data["detailDroppedThrough"].(string); cut > detailDropped {
-			detailDropped = cut
-		}
-		var block bytes.Buffer
-		if _, e := appendRawBatch(&block, []row{v}); e != nil {
-			if v.Observed > summaryDropped {
-				summaryDropped = v.Observed
-			}
-			continue
-		}
-		if used+int64(extra.Len()+block.Len())+2048 > h.budget {
-			if v.Observed > summaryDropped {
-				summaryDropped = v.Observed
-			}
-			continue
-		}
-		extra.Write(block.Bytes())
-	}
-	if summaryDropped != "" {
-		mark := h.event("coverage", ts, ts, "coverage:journal", Data{"stream": "journal", "state": "partial", "reason": "rollup_budget_limit", "summaryDroppedThrough": summaryDropped, "detailDroppedThrough": detailDropped})
-		if _, e := appendRawBatch(&extra, []row{mark}); e != nil {
-			return e
-		}
-	}
-	if used+int64(extra.Len()) > h.budget {
-		return errors.New("retention compaction cannot fit reserved evidence")
-	}
-	if e := ensureScratch(filepath.Dir(h.path), h.budget); e != nil {
-		return e
-	}
-	dst, e := os.CreateTemp(filepath.Dir(h.path), ".recorder-compact-"+h.id+"-*")
-	if e != nil {
-		return e
-	}
-	defer os.Remove(dst.Name())
-	defer dst.Close()
-	if _, e = dst.Write(append([]byte(journalMagic), h.legacySHA[:]...)); e != nil {
-		return e
-	}
-	src, e := os.Open(h.path)
-	if e != nil {
-		return e
-	}
-	written := int64(journalHeaderSize)
-	for _, fm := range h.frames {
-		if !keep[fm.offset] {
-			continue
-		}
-		local, e := h.localLatest(src, fm)
-		if e != nil {
-			src.Close()
-			return e
-		}
-		stale := false
-		if _, e = readFrame(src, fm.offset, fm.size, h.id, false, func(v row) error {
-			ok, e := h.canonical(src, v, local)
-			if e != nil {
-				return e
-			}
-			if !ok {
-				stale = true
-			}
-			return nil
-		}); e != nil {
-			src.Close()
-			return e
-		}
-		if !stale {
-			if written+fm.size+int64(extra.Len()+len(payload)) > h.budget {
-				src.Close()
-				return errors.New("canonical compaction exceeds scratch budget")
-			}
-			if _, e = io.Copy(dst, io.NewSectionReader(src, fm.offset, fm.size)); e != nil {
-				src.Close()
-				return e
-			}
-			written += fm.size
-		} else {
-			var canonicalRows [][]byte
-			if _, e = readFrame(src, fm.offset, fm.size, h.id, false, func(v row) error {
-				ok, e := h.canonical(src, v, local)
-				if e != nil {
-					return e
-				}
-				if ok {
-					canonicalRows = append(canonicalRows, encoded(v))
-				}
-				return nil
-			}); e != nil {
-				src.Close()
-				return e
-			}
-			var encodedFrames bytes.Buffer
-			if _, e = appendEncodedBatch(&encodedFrames, canonicalRows); e != nil {
-				src.Close()
-				return e
-			}
-			if written+int64(encodedFrames.Len()+extra.Len()+len(payload)) > h.budget {
-				src.Close()
-				return errors.New("canonical compaction exceeds scratch budget")
-			}
-			if _, e = dst.Write(encodedFrames.Bytes()); e != nil {
-				src.Close()
-				return e
-			}
-			written += int64(encodedFrames.Len())
-		}
-	}
-	if written+int64(extra.Len()+len(payload)) > h.budget {
-		src.Close()
-		return errors.New("canonical compaction exceeds scratch budget")
-	}
-	src.Close()
-	if _, e = dst.Write(extra.Bytes()); e != nil {
-		return e
-	}
-	if _, e = dst.Write(payload); e != nil {
-		return e
-	}
-	if e = dst.Sync(); e != nil {
-		return e
-	}
-	frames, size, e := scanFrames(dst, h.id, false, nil)
-	if e != nil {
-		return e
-	}
-	if size > h.budget {
-		return errors.New("compacted journal exceeds budget")
-	}
-	if e = dst.Close(); e != nil {
-		return e
-	}
-	published, e := publishJournal(dst.Name(), h.path)
-	if !published {
-		return e
-	}
-	h.frames, h.size, h.day = frames, size, ts[:10]
-	liveProviders, liveBytes, liveIncomplete := h.providerNames, h.providerNameBytes, h.providerCacheIncomplete
-	liveStreams := h.streams
-	h.indexError = h.index()
-	if h.indexError == nil && h.pollAt != "" {
-		h.providerNames, h.providerNameBytes, h.providerCacheIncomplete = liveProviders, liveBytes, liveIncomplete
-		for k, v := range liveStreams {
-			if v.At > h.streams[k].At {
-				h.streams[k] = v
-			}
-		}
-	}
-	if e != nil {
-		return e
-	}
-	return h.indexError
-}
 func (h *history) state(out *[]row, kind, key, ts string, d Data) {
 	if p, ok := h.last["k:"+digest(key)]; ok && p.DataHash == dataHash(redact(d, h.secrets).(Data)) {
 		return
@@ -1082,13 +875,23 @@ func older(a, b Event) bool {
 var errInvalidCursor = errors.New("invalid cursor")
 
 func (h *history) page(from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
-	h.Lock()
-	defer h.Unlock()
+	return h.pageContext(context.Background(), from, to, kind, cursor, limit, filters)
+}
+func (h *history) pageContext(ctx context.Context, from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
+	view, release, e := h.snapshot(ctx)
+	if e != nil {
+		return nil, e
+	}
+	defer release()
+	return view.pageSnapshot(ctx, from, to, kind, cursor, limit, filters)
+}
+func (h *history) pageSnapshot(ctx context.Context, from, to, kind, cursor string, limit int, filters map[string]string) (Data, error) {
 	mask := uint16(0)
 	if kind != "" {
 		mask = kindBit(kind)
 	}
-	events, next, e := h.pageLocked(from, to, kind, cursor, limit, filters, false, mask)
+	scan := &journalScanBudget{ctx: ctx, bytes: math.MaxInt64, frames: math.MaxInt}
+	events, next, e := h.pageFile(h.reader, from, to, kind, cursor, limit, filters, false, mask, scan)
 	if e != nil {
 		return nil, e
 	}
@@ -1096,25 +899,13 @@ func (h *history) page(from, to, kind, cursor string, limit int, filters map[str
 	for k, v := range h.streams {
 		st[k] = v
 	}
-	coverage := Data{"lastPollAt": h.pollAt, "streams": st, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "storageError": h.storageError, "connectionsSampled": st["connections"].State == "ok"}
+	coverage := Data{"lastPollAt": h.pollAt, "streams": st, "detailDroppedThrough": h.oldestDropped, "summaryDroppedThrough": h.summaryDropped, "storageError": h.storageError, "connectionsSampled": st["connections"].State == "ok", "retention": h.retentionStatus()}
 	return Data{"version": 1, "events": events, "nextCursor": next, "coverage": coverage}, nil
 }
 
 // Directional bounded merge of immutable frames. Canonical revisions are
 // checked against the whole journal before applying a cursor or a filter,
 // so an older revision cannot reappear on a later page after compaction.
-func (h *history) pageLocked(from, to, kind, cursor string, limit int, filters map[string]string, ascending bool, mask uint16) ([]Event, string, error) {
-	if h.indexError != nil {
-		return nil, "", h.indexError
-	}
-	f, e := os.Open(h.path)
-	if e != nil {
-		return nil, "", e
-	}
-	defer f.Close()
-	return h.pageFile(f, from, to, kind, cursor, limit, filters, ascending, mask, nil)
-}
-
 func (h *history) pageFile(f io.ReaderAt, from, to, kind, cursor string, limit int, filters map[string]string, ascending bool, mask uint16, scan *journalScanBudget) ([]Event, string, error) {
 	var boundary Event
 	if cursor != "" {
@@ -1133,66 +924,91 @@ func (h *history) pageFile(f io.ReaderAt, from, to, kind, cursor string, limit i
 	pageBytes := 0
 	pageBudget := int(min(h.budget/8, 2<<20))
 	more := false
-	frames := append([]journalFrame{}, h.frames...)
-	sort.SliceStable(frames, func(i, j int) bool {
+	groups := h.frameGroups()
+	sort.SliceStable(groups, func(i, j int) bool {
 		if ascending {
-			return frames[i].min < frames[j].min
+			return groups[i].meta.Min < groups[j].meta.Min
 		}
-		return frames[i].max > frames[j].max
+		return groups[i].meta.Max > groups[j].meta.Max
 	})
-	for _, fm := range frames {
+	eligible := func(fm journalFrame) bool {
+		return !((from != "" && fm.max < from) || (to != "" && fm.min > to) || (mask != 0 && fm.kinds&mask == 0) ||
+			(cursor != "" && ((ascending && fm.max < boundary.Observed) || (!ascending && fm.min > boundary.Observed))))
+	}
+	beyond := func(fm journalFrame) bool {
+		return more && list.Len() > 0 && ((ascending && fm.min > list.events[0].Observed) || (!ascending && fm.max < list.events[0].Observed))
+	}
+	for _, g := range groups {
 		if e := scan.check(); e != nil {
 			return nil, "", e
 		}
-		if (from != "" && fm.max < from) || (to != "" && fm.min > to) || (mask != 0 && fm.kinds&mask == 0) {
+		if !eligible(g.meta.frame()) {
 			continue
 		}
-		if cursor != "" && ((ascending && fm.max < boundary.Observed) || (!ascending && fm.min > boundary.Observed)) {
-			continue
-		}
-		if more && list.Len() > 0 && ((ascending && fm.min > list.events[0].Observed) || (!ascending && fm.max < list.events[0].Observed)) {
+		if beyond(g.meta.frame()) {
 			break
 		}
-		local, e := h.localLatestBounded(f, fm, scan)
+		frames, e := h.groupFrames(g)
 		if e != nil {
 			return nil, "", e
 		}
-		_, e = scan.readFrame(f, fm, h.id, func(v row) error {
-			if (cursor != "" && ((ascending && !older(boundary, v.Event)) || (!ascending && !older(v.Event, boundary)))) || (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) || (mask != 0 && kindBit(v.Kind)&mask == 0) || !matchEvent(v, filters) {
-				return nil
+		sort.SliceStable(frames, func(i, j int) bool {
+			if ascending {
+				return frames[i].min < frames[j].min
 			}
-			if list.Len() >= limit && ((ascending && !older(v.Event, list.events[0])) || (!ascending && !older(list.events[0], v.Event))) {
-				// A matching older candidate might be a stale revision.
-				// Canonical check still needed to decide whether a next page exists.
+			return frames[i].max > frames[j].max
+		})
+		for _, fm := range frames {
+			if e := scan.check(); e != nil {
+				return nil, "", e
+			}
+			if !eligible(fm) {
+				continue
+			}
+			if beyond(fm) {
+				break
+			}
+			local, e := h.localLatestBounded(f, fm, scan)
+			if e != nil {
+				return nil, "", e
+			}
+			_, e = scan.readFrame(f, fm, h.id, func(v row) error {
+				if (cursor != "" && ((ascending && !older(boundary, v.Event)) || (!ascending && !older(v.Event, boundary)))) || (from != "" && v.Observed < from) || (to != "" && v.Observed > to) || (kind != "" && v.Kind != kind) || (mask != 0 && kindBit(v.Kind)&mask == 0) || !matchEvent(v, filters) {
+					return nil
+				}
+				if list.Len() >= limit && ((ascending && !older(v.Event, list.events[0])) || (!ascending && !older(list.events[0], v.Event))) {
+					// A matching older candidate might be a stale revision.
+					// Canonical check still needed to decide whether a next page exists.
+					ok, e := h.canonicalBounded(f, v, local, scan)
+					if e != nil {
+						return e
+					}
+					if ok {
+						more = true
+					}
+					return nil
+				}
 				ok, e := h.canonicalBounded(f, v, local, scan)
 				if e != nil {
 					return e
 				}
-				if ok {
+				if !ok {
+					return nil
+				}
+				heap.Push(&list, v.Event)
+				sizes[v.ID] = v.bytes
+				pageBytes += v.bytes
+				for list.Len() > limit || (pageBytes > pageBudget && list.Len() > 1) {
+					old := heap.Pop(&list).(Event)
+					pageBytes -= sizes[old.ID]
+					delete(sizes, old.ID)
 					more = true
 				}
 				return nil
-			}
-			ok, e := h.canonicalBounded(f, v, local, scan)
+			})
 			if e != nil {
-				return e
+				return nil, "", e
 			}
-			if !ok {
-				return nil
-			}
-			heap.Push(&list, v.Event)
-			sizes[v.ID] = v.bytes
-			pageBytes += v.bytes
-			for list.Len() > limit || (pageBytes > pageBudget && list.Len() > 1) {
-				old := heap.Pop(&list).(Event)
-				pageBytes -= sizes[old.ID]
-				delete(sizes, old.ID)
-				more = true
-			}
-			return nil
-		})
-		if e != nil {
-			return nil, "", e
 		}
 	}
 	sort.Slice(list.events, func(i, j int) bool {

@@ -122,7 +122,7 @@ func TestBadCompleteFrameHeaderDoesNotBecomeTornTail(t *testing.T) {
 	}
 }
 
-func TestCompactionChronologicalActualRouteAndRuleBoundary(t *testing.T) {
+func TestSegmentChronologicalActualRouteAndRuleBoundary(t *testing.T) {
 	h, e := openHistory(t.TempDir(), Backend{ID: "chron"}, 65536)
 	if e != nil {
 		t.Fatal(e)
@@ -137,72 +137,19 @@ func TestCompactionChronologicalActualRouteAndRuleBoundary(t *testing.T) {
 		ts := at(when)
 		return h.event("coverage", ts, ts, "coverage:connections", Data{"stream": "connections", "state": state})
 	}
-	// Prepare valid durable original frames without triggering automatic
-	// compaction during fixture construction. Fill to 75%+headroom but below
-	// the physical limit, then let the real compact method choose its blocks.
-	var original bytes.Buffer
-	a := connection("real", "A", "r", 1, 100)
-	var aHost strings.Builder
-	for j := 0; j < 150; j++ {
-		aHost.WriteString(digest(fmt.Sprintf("A/%d", j)))
-	}
-	a.Data["host"] = aHost.String()
-	if _, e = appendRawBatch(&original, []row{coverage(-1, "ok"), a}); e != nil {
+	// Simulate a late observation in a physically newer segment. The
+	// aggregate must process it before the earlier-written route B.
+	if e = h.commit([]row{coverage(29, "ok"), connection("real", "B", "r", 30, 1000)}, at(30)); e != nil {
 		t.Fatal(e)
 	}
-	for i := 0; int64(original.Len()) < h.budget*3/4+2048; i++ {
-		var large strings.Builder
-		for j := 0; j < 100; j++ {
-			large.WriteString(digest(fmt.Sprintf("%d/%d", i, j)))
-		}
-		v := connection(fmt.Sprintf("filler-%d", i), "filler", "r", 20, 0)
-		v.Data["host"] = large.String()
-		if _, e = appendRawBatch(&original, []row{v}); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if _, e = appendRawBatch(&original, []row{coverage(29, "ok"), connection("real", "B", "r", 30, 1000)}); e != nil {
+	if e = h.sealActive(); e != nil {
 		t.Fatal(e)
 	}
-	if int64(original.Len()+journalHeaderSize) > h.budget {
-		t.Fatal("fixture exceeds cap")
-	}
-	f, e := os.OpenFile(h.path, os.O_APPEND|os.O_WRONLY, 0600)
-	if e != nil {
+	if e = h.commit([]row{coverage(-1, "ok"), connection("real", "A", "r", 1, 100)}, at(31)); e != nil {
 		t.Fatal(e)
 	}
-	if _, e = f.Write(original.Bytes()); e != nil {
-		t.Fatal(e)
-	}
-	f.Close()
-	h, e = openHistory(filepath.Dir(h.path), Backend{ID: "chron"}, 65536)
-	if e != nil {
-		t.Fatal(e)
-	}
-	// Force ordinary retention compaction: the old A route is reserved and
-	// physically appended after newer retained frames.
-	if e = h.compact(nil, nil, at(31)); e != nil {
-		t.Fatal(e)
-	}
-	aIndex, bIndex, index := -1, -1, 0
-	if e = h.walk(h.frames, func(v row) error {
-		if v.Kind == "connection" && v.Data["connectionId"] == "real" {
-			var c []string
-			jsonUnmarshalStrings(v.Data["chains"], &c)
-			if c[0] == "A" {
-				aIndex = index
-			}
-			if c[0] == "B" {
-				bIndex = index
-			}
-		}
-		index++
-		return nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	if aIndex < 0 || bIndex < 0 || aIndex <= bIndex {
-		t.Fatalf("fixture did not retain physically out-of-order route: A=%d B=%d size=%d", aIndex, bIndex, h.size)
+	if len(h.segments) != 1 {
+		t.Fatal("expected sealed route B and active late A")
 	}
 	res := h.aggregate(at(0), at(40), map[string]string{"group": "AI"})
 	for _, bucket := range res["routes"].([]*routeBucket) {
@@ -345,73 +292,37 @@ func TestMigrationHardBudgetAndBoundedLegacyLine(t *testing.T) {
 	}
 }
 
-func TestCompactionCannotResurrectOlderRevisionInKeptFrame(t *testing.T) {
-	h, e := openHistory(t.TempDir(), Backend{ID: "stale"}, 65536)
+func TestSegmentCanonicalRevisionAcrossBoundary(t *testing.T) {
+	h, e := openHistory(t.TempDir(), Backend{ID: "stale"}, 1<<20)
 	if e != nil {
 		t.Fatal(e)
 	}
 	base := time.Now().UTC().Add(-time.Hour)
 	at := func(s int) string { return timestamp(base.Add(time.Duration(s) * time.Second)) }
-	old := h.event("health", at(0), at(0), "series", Data{"node": "a", "success": true, "delayMs": 10})
+	old := h.event("operation", at(0), at(0), "", Data{"outcome": "accepted"})
+	old.ID = "op:revision"
+	marker := h.event("controller", at(0), at(0), "version", Data{"version": "recent"})
+	if e = h.commit([]row{old, marker}, at(0)); e != nil {
+		t.Fatal(e)
+	}
+	if e = h.sealActive(); e != nil {
+		t.Fatal(e)
+	}
 	latest := old
 	latest.Observed = at(1)
-	marker := h.event("controller", at(100), at(100), "version", Data{"version": "recent"})
-	var original bytes.Buffer
-	if _, e = appendRawBatch(&original, []row{old, marker}); e != nil {
+	latest.Data = Data{"outcome": "verified"}
+	if e = h.commit([]row{latest}, at(1)); e != nil {
 		t.Fatal(e)
 	}
-	large := func(label string, count int) string {
-		var b strings.Builder
-		for i := 0; i < count; i++ {
-			b.WriteString(digest(fmt.Sprintf("%s-%d", label, i)))
-		}
-		return b.String()
+	p, e := h.page("", at(0), "", "", 10, nil)
+	if e != nil || len(p["events"].([]Event)) != 1 || p["events"].([]Event)[0].ID != marker.ID {
+		t.Fatal("older revision resurrected", p, e)
 	}
-	oldFrameFiller := h.event("health", at(1), at(1), "filler-old", Data{"node": large("old", 250), "success": true, "delayMs": 1})
-	if _, e = appendRawBatch(&original, []row{latest, oldFrameFiller}); e != nil {
-		t.Fatal(e)
-	}
-	for i := 0; int64(original.Len()) < h.budget*3/4+2048; i++ {
-		v := h.event("health", at(50), at(50), fmt.Sprint(i), Data{"node": large(fmt.Sprint(i), 100), "success": true, "delayMs": 2})
-		if _, e = appendRawBatch(&original, []row{v}); e != nil {
-			t.Fatal(e)
-		}
-	}
-	if int64(original.Len()+journalHeaderSize) > h.budget {
-		t.Fatal("fixture exceeds cap")
-	}
-	f, e := os.OpenFile(h.path, os.O_APPEND|os.O_WRONLY, 0600)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if _, e = f.Write(original.Bytes()); e != nil {
-		t.Fatal(e)
-	}
-	f.Close()
-	h, e = openHistory(filepath.Dir(h.path), Backend{ID: "stale"}, 65536)
-	if e != nil {
-		t.Fatal(e)
-	}
-	if e = h.compact(nil, nil, at(101)); e != nil {
-		t.Fatal(e)
-	}
-	foundMarker, foundStale := false, false
-	if e = h.walk(h.frames, func(v row) error {
-		if v.ID == marker.ID {
-			foundMarker = true
-		}
-		if v.ID == old.ID {
-			foundStale = true
-		}
-		return nil
-	}); e != nil {
-		t.Fatal(e)
-	}
-	if !foundMarker || foundStale {
-		t.Fatalf("canonical retained frame failed: marker=%t oldID=%t", foundMarker, foundStale)
+	p, e = h.page("", "", "operation", "", 10, nil)
+	if e != nil || len(p["events"].([]Event)) != 1 || p["events"].([]Event)[0].Data["outcome"] != "verified" {
+		t.Fatal("canonical revision lost", p, e)
 	}
 }
-
 func TestDiagnosticRetentionCannotConfirmStaleDenominatorOrHealth(t *testing.T) {
 	h, e := openHistory(t.TempDir(), Backend{ID: "diagnostic-retention"}, 65536)
 	if e != nil {
@@ -483,23 +394,24 @@ func TestAggregateSnapshotSurvivesJournalReplacement(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	snapshot, raw, err := h.connectionSnapshot(context.Background(), aggregateLookback(ts))
+	snapshot, release, err := h.snapshot(context.Background())
 	if err != nil {
 		t.Fatal(err)
 	}
+	defer release()
 	if err = h.commit([]row{point("after", 15)}, ts); err != nil {
 		t.Fatal(err)
 	}
-	if err = h.compact(nil, nil, ts); err != nil {
-		t.Fatal("compaction blocked by query snapshot", err)
+	if err = h.sealActive(); err != nil {
+		t.Fatal("rolling blocked by query snapshot", err)
 	}
-	r, err := snapshot.aggregateSnapshot(context.Background(), bytes.NewReader(raw), ts, ts, nil)
+	r, err := snapshot.aggregateSnapshot(context.Background(), snapshot.reader, ts, ts, nil)
 	if err != nil || r["samples"] != 1 || r["storageError"] != false {
 		t.Fatal("old snapshot unreadable", r, err)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err = snapshot.aggregateSnapshot(ctx, bytes.NewReader(raw), ts, ts, nil); err != context.Canceled {
+	if _, err = snapshot.aggregateSnapshot(ctx, snapshot.reader, ts, ts, nil); err != context.Canceled {
 		t.Fatal("canceled scan did not stop", err)
 	}
 	if _, err = h.aggregateContext(ctx, ts, ts, nil); err != context.Canceled {

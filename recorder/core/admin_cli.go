@@ -195,10 +195,21 @@ func configCommand(args []string, out io.Writer) error {
 		// explicit offline operation rather than silently dropping history.
 		for _, b := range c.Backends {
 			path := filepath.Join(filepath.Dir(*p), "history", b.ID+".journal")
-			if st, e := os.Stat(path); e == nil && st.Size() > c.Budget {
-				return errors.New("new budget is smaller than retained journal")
-			} else if e != nil && !os.IsNotExist(e) {
+			var retained int64
+			if st, e := os.Stat(path); e == nil {
+				retained = st.Size()
+			} else if !os.IsNotExist(e) {
 				return e
+			}
+			segments, e := listSegments(path, b.ID)
+			if e != nil {
+				return e
+			}
+			for _, m := range segments {
+				retained += m.Size + m.IndexBytes
+			}
+			if retained+supportBytes(path) > c.Budget {
+				return errors.New("new budget is smaller than retained journal")
 			}
 		}
 		if e = save(*p, c); e != nil {
@@ -261,13 +272,38 @@ func offlineCheckCommand(args []string, out io.Writer) error {
 		if e != nil {
 			return e
 		}
+		segments, e := listSegments(path, b.ID)
+		if e != nil {
+			return e
+		}
+		frameCount := len(frames)
+		for _, m := range segments {
+			f, e := os.Open(segmentPath(path+".segments", m.Seq))
+			if e != nil {
+				return e
+			}
+			segmentIdentity, e := journalIdentity(f)
+			if e != nil || segmentIdentity != ident {
+				f.Close()
+				return errors.New("segment journal identity mismatch")
+			}
+			fs, n, e := scanFrames(f, b.ID, false, func(row) error { count++; return nil })
+			f.Close()
+			if e != nil {
+				return e
+			}
+			frameCount += len(fs)
+			size += n + m.IndexBytes
+		}
+		size += supportBytes(path)
 		if size > c.Budget {
 			return errors.New("journal exceeds configured budget")
 		}
+		result["segments"] = len(segments) + 1
 		result["state"] = "verified"
 		result["format"] = "journal"
 		result["rows"] = count
-		result["frames"] = len(frames)
+		result["frames"] = frameCount
 		result["bytes"] = size
 		if action == "migration-check" {
 			result["migrationRequired"] = false
