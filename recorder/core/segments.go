@@ -408,6 +408,9 @@ func (h *history) sealActive() error {
 	if h.legacyActive && len(h.segments) == 0 && h.size > h.activeLimit() {
 		return h.migrateLegacySegments()
 	}
+	if e := h.compactActive(); e != nil {
+		return e
+	}
 	dir := h.segmentDir()
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		return e

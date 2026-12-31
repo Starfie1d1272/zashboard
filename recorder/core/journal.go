@@ -18,11 +18,12 @@ import (
 )
 
 const (
-	journalMagic      = "ZRJ3\r\n"
-	journalHeaderSize = len(journalMagic) + sha256.Size
-	frameHeaderSize   = 12
-	frameRawLimit     = 1 << 20
-	frameTarget       = 256 << 10
+	journalMagic        = "ZRJ3\r\n"
+	compactJournalMagic = "ZRJ4\r\n"
+	journalHeaderSize   = len(journalMagic) + sha256.Size
+	frameHeaderSize     = 12
+	frameRawLimit       = 1 << 20
+	frameTarget         = 256 << 10
 )
 
 type journalFrame struct {
@@ -164,87 +165,103 @@ func writeFrame(w io.Writer, raw []byte, remaining ...int64) (int64, error) {
 	return frameHeaderSize + int64(binary.BigEndian.Uint32(hdr[:4])), nil
 }
 
-func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+// The frame envelope remains compatible with the original ZRJ3 gzip
+// members. The high bit of the compressed length identifies a sealed
+// Zstandard block; older readers reject it instead of misreading data.
+func readFrameRaw(r io.ReaderAt, offset, remaining int64) (journalFrame, []byte, error) {
 	f := journalFrame{offset: offset}
 	var hdr [frameHeaderSize]byte
 	if remaining < frameHeaderSize {
-		return f, io.ErrUnexpectedEOF
+		return f, nil, io.ErrUnexpectedEOF
 	}
 	if _, e := r.ReadAt(hdr[:], offset); e != nil {
-		return f, e
+		return f, nil, e
 	}
 	if binary.BigEndian.Uint32(hdr[8:12]) != crc32.ChecksumIEEE(hdr[:8]) {
-		return f, errors.New("journal frame header checksum mismatch")
+		return f, nil, errors.New("journal frame header checksum mismatch")
 	}
-	n, raw := int64(binary.BigEndian.Uint32(hdr[:4])), int64(binary.BigEndian.Uint32(hdr[4:8]))
-	if n <= 0 || n > frameRawLimit+65536 || raw <= 0 || raw > frameRawLimit {
-		return f, errors.New("invalid journal frame size")
+	encodedSize := binary.BigEndian.Uint32(hdr[:4])
+	compact := encodedSize&compactFrameFlag != 0
+	n, raw := int64(encodedSize&^compactFrameFlag), int64(binary.BigEndian.Uint32(hdr[4:8]))
+	limit := int64(frameRawLimit)
+	if compact {
+		limit = compactRawLimit
+	}
+	if n <= 0 || n > limit+65536 || raw <= 0 || raw > limit {
+		return f, nil, errors.New("invalid journal frame size")
 	}
 	f.size = n + frameHeaderSize
-	if buildIndex {
-		f.bloom = make([]uint64, max(4, int((raw/100*12+63)/64)))
-	}
 	if f.size > remaining {
-		return f, io.ErrUnexpectedEOF
+		return f, nil, io.ErrUnexpectedEOF
 	}
 	section := io.NewSectionReader(r, offset+frameHeaderSize, n)
+	if compact {
+		data, e := decodeCompactFrame(section, int(n), int(raw))
+		return f, data, e
+	}
 	input := bufio.NewReader(section)
 	z, e := gzip.NewReader(input)
 	if e != nil {
-		return f, fmt.Errorf("invalid journal gzip header: %w", e)
+		return f, nil, fmt.Errorf("invalid journal gzip header: %w", e)
 	}
 	defer z.Close()
 	z.Multistream(false)
-	br := bufio.NewReader(io.LimitReader(z, raw+1))
-	var total int64
-	var local map[string]bool
-	if buildIndex {
-		local = map[string]bool{}
+	data := make([]byte, int(raw))
+	if _, e = io.ReadFull(z, data); e != nil {
+		return f, nil, fmt.Errorf("invalid journal frame: %w", e)
 	}
-	for {
-		line, err := br.ReadBytes('\n')
-		total += int64(len(line))
-		if total > raw {
-			return f, errors.New("journal frame expanded beyond declared size")
-		}
-		if len(line) > 0 {
-			if err != nil {
-				return f, errors.New("incomplete journal row")
-			}
-			v, e := parseRow(line, id)
-			if e != nil {
-				return f, e
-			}
-			v.frameOffset, v.ordinal = f.offset, f.count
-			if buildIndex {
-				if local[v.ID] {
-					f.duplicates = true
-				}
-				local[v.ID] = true
-			}
-			if buildIndex && v.ID != digest(id+"|"+v.Kind+"|"+v.Key+"|"+v.At+"|"+string(encoded(v.Data))) {
-				f.customIDs = true
-			}
-			f.observe(v)
-			if visit != nil {
-				if e = visit(v); e != nil {
-					return f, e
-				}
-			}
-		}
-		if err == io.EOF {
-			break
-		}
-		if err != nil {
-			return f, fmt.Errorf("invalid journal frame: %w", err)
-		}
-	}
-	if total != raw {
-		return f, errors.New("journal frame raw length mismatch")
+	var extra [1]byte
+	if n, e := io.ReadFull(z, extra[:]); e != io.EOF || n != 0 {
+		return f, nil, errors.New("journal frame raw length or checksum mismatch")
 	}
 	consumed, e := section.Seek(0, io.SeekCurrent)
 	if e != nil || consumed-int64(input.Buffered()) != n {
-		return f, errors.New("journal frame compressed length mismatch")
+		return f, nil, errors.New("journal frame compressed length mismatch")
+	}
+	return f, data, nil
+}
+
+func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+	f, data, e := readFrameRaw(r, offset, remaining)
+	if e != nil {
+		return f, e
+	}
+	return indexFrame(f, data, id, buildIndex, visit)
+}
+
+func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+	var local map[string]bool
+	if buildIndex {
+		f.bloom = make([]uint64, max(4, (len(data)/100*12+63)/64))
+		local = map[string]bool{}
+	}
+	for len(data) > 0 {
+		end := bytes.IndexByte(data, '\n')
+		if end < 0 || end+1 > frameRawLimit {
+			return f, errors.New("incomplete or oversized journal row")
+		}
+		line := data[:end+1]
+		data = data[end+1:]
+		v, e := parseRow(line, id)
+		if e != nil {
+			return f, e
+		}
+		v.frameOffset, v.ordinal = f.offset, f.count
+		if buildIndex {
+			if local[v.ID] {
+				f.duplicates = true
+			}
+			local[v.ID] = true
+			if v.ID != digest(id+"|"+v.Kind+"|"+v.Key+"|"+v.At+"|"+string(encoded(v.Data))) {
+				f.customIDs = true
+			}
+		}
+		f.observe(v)
+		if visit != nil {
+			if e = visit(v); e != nil {
+				return f, e
+			}
+		}
 	}
 	return f, nil
 }
@@ -271,7 +288,7 @@ func createJournal(path string, legacy [sha256.Size]byte) error {
 	}
 	defer os.Remove(f.Name())
 	defer f.Close()
-	if _, e = f.Write(append([]byte(journalMagic), legacy[:]...)); e != nil {
+	if _, e = f.Write(append([]byte(compactJournalMagic), legacy[:]...)); e != nil {
 		return e
 	}
 	if e = f.Sync(); e != nil {
@@ -284,17 +301,22 @@ func createJournal(path string, legacy [sha256.Size]byte) error {
 	return e
 }
 
-func journalIdentity(f *os.File) ([sha256.Size]byte, error) {
+func journalHeader(f *os.File) (string, [sha256.Size]byte, error) {
 	var hash [sha256.Size]byte
 	var hdr [journalHeaderSize]byte
 	if _, e := f.ReadAt(hdr[:], 0); e != nil {
-		return hash, e
+		return "", hash, e
 	}
-	if string(hdr[:len(journalMagic)]) != journalMagic {
-		return hash, errors.New("unsupported journal format")
+	magic := string(hdr[:len(journalMagic)])
+	if magic != journalMagic && magic != compactJournalMagic {
+		return "", hash, errors.New("unsupported journal format")
 	}
 	copy(hash[:], hdr[len(journalMagic):])
-	return hash, nil
+	return magic, hash, nil
+}
+func journalIdentity(f *os.File) ([sha256.Size]byte, error) {
+	_, hash, e := journalHeader(f)
+	return hash, e
 }
 
 // Import without changing the legacy file. The exclusive destination is
@@ -375,15 +397,11 @@ func migrateJournal(path, legacy, id string, budget int64) error {
 		if e != nil {
 			return e
 		}
-		z, e := gzip.NewReader(io.NewSectionReader(dst, off+frameHeaderSize, fm.size-frameHeaderSize))
+		_, raw, e := readFrameRaw(dst, off, fm.size)
 		if e != nil {
 			return e
 		}
-		if _, e = io.Copy(verifyHash, z); e != nil {
-			z.Close()
-			return e
-		}
-		z.Close()
+		verifyHash.Write(raw)
 		off += fm.size
 	}
 	current, e := fileSHA(legacy)
@@ -430,7 +448,7 @@ func ensureScratch(dir string, bytes int64) error {
 // Preserve the exact physical suffix before any automatic tail repair. The
 // suffix contains only this backend's private journal bytes and is not queried.
 func preserveTornTail(path string, offset, length int64) error {
-	if length <= 0 || length > frameRawLimit+65536+frameHeaderSize {
+	if length <= 0 || length > compactRawLimit+65536+frameHeaderSize {
 		return errors.New("unexpected damaged tail length; original left untouched")
 	}
 	if e := ensureScratch(filepath.Dir(path), length); e != nil {
@@ -571,7 +589,7 @@ func cleanupJournalTemps(dir, id string) {
 			var hdr [len(journalMagic)]byte
 			_, e = io.ReadFull(f, hdr[:])
 			f.Close()
-			if e == nil && string(hdr[:]) == journalMagic {
+			if e == nil && (string(hdr[:]) == journalMagic || string(hdr[:]) == compactJournalMagic) {
 				_ = os.Remove(path)
 			}
 		}
@@ -629,13 +647,11 @@ func exportLegacyJournal(dir string, b Backend, output string) error {
 			return e
 		}
 		for _, fm := range frames {
-			z, e := gzip.NewReader(io.NewSectionReader(f, fm.offset+frameHeaderSize, fm.size-frameHeaderSize))
+			_, raw, e := readFrameRaw(f, fm.offset, fm.size)
 			if e != nil {
 				return e
 			}
-			_, e = io.Copy(dst, z)
-			z.Close()
-			if e != nil {
+			if _, e = dst.Write(raw); e != nil {
 				return e
 			}
 		}

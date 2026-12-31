@@ -16,6 +16,7 @@ type legacySegmentMigration struct {
 	Size          int64
 	SHA, Identity [32]byte
 	Segments      int
+	Magic         string
 }
 
 func migrationMarker(path string) string { return filepath.Join(path+".segments", "migration.json") }
@@ -52,7 +53,7 @@ func (h *history) stageLegacySegments() error {
 		return e
 	}
 	defer src.Close()
-	identity, e := journalIdentity(src)
+	magic, identity, e := journalHeader(src)
 	if e != nil {
 		return e
 	}
@@ -74,7 +75,7 @@ func (h *history) stageLegacySegments() error {
 		if e != nil {
 			return e
 		}
-		_, e = f.Write(append([]byte(journalMagic), identity[:]...))
+		_, e = f.Write(append([]byte(magic), identity[:]...))
 		if e == nil {
 			_, e = io.CopyN(f, io.NewSectionReader(src, h.frames[lo].offset, n), n)
 		}
@@ -107,7 +108,7 @@ func (h *history) stageLegacySegments() error {
 		seq++
 		lo = hi
 	}
-	m := legacySegmentMigration{h.id, h.size, original, identity, int(seq)}
+	m := legacySegmentMigration{ID: h.id, Size: h.size, SHA: original, Identity: identity, Segments: int(seq), Magic: magic}
 	if e = atomicSegmentFile(filepath.Join(stage, "migration.json"), func(w io.Writer) error { return json.NewEncoder(w).Encode(m) }); e != nil {
 		return e
 	}
@@ -124,7 +125,14 @@ func (h *history) stageLegacySegments() error {
 }
 func verifyMigratedSegments(dir string, m legacySegmentMigration) error {
 	hash := sha256.New()
-	hash.Write(append([]byte(journalMagic), m.Identity[:]...))
+	magic := m.Magic
+	if magic == "" { // a marker published by the ZRJ3 writer
+		magic = journalMagic
+	}
+	if magic != journalMagic && magic != compactJournalMagic {
+		return errors.New("invalid migration journal format")
+	}
+	hash.Write(append([]byte(magic), m.Identity[:]...))
 	n := int64(journalHeaderSize)
 	for i := 0; i < m.Segments; i++ {
 		path := segmentPath(dir, int64(i))
@@ -132,8 +140,8 @@ func verifyMigratedSegments(dir string, m legacySegmentMigration) error {
 		if e != nil {
 			return e
 		}
-		ident, e := journalIdentity(f)
-		if e != nil || ident != m.Identity {
+		format, ident, e := journalHeader(f)
+		if e != nil || ident != m.Identity || format != magic {
 			f.Close()
 			return errors.New("migrated segment identity mismatch")
 		}
@@ -205,7 +213,10 @@ func finishLegacySegments(path, id string) error {
 	if e != nil || m == nil {
 		return e
 	}
-	if e = atomicSegmentFile(path, func(w io.Writer) error { _, e := w.Write(append([]byte(journalMagic), m.Identity[:]...)); return e }); e != nil {
+	if e = atomicSegmentFile(path, func(w io.Writer) error {
+		_, e := w.Write(append([]byte(compactJournalMagic), m.Identity[:]...))
+		return e
+	}); e != nil {
 		return e
 	}
 	return os.Remove(migrationMarker(path))

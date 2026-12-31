@@ -3,13 +3,18 @@ package recorder
 import (
 	"bytes"
 	"context"
+	"encoding/binary"
 	"encoding/json"
 	"fmt"
+	"hash/crc32"
+	"io"
 	"os"
 	"path/filepath"
 	"strings"
 	"testing"
 	"time"
+
+	"github.com/klauspost/compress/zstd"
 )
 
 func TestNinetyDaySegmentRetentionAndReopen(t *testing.T) {
@@ -83,6 +88,16 @@ func TestLegacyFrameMigrationInterruptedPublication(t *testing.T) {
 	if e != nil {
 		t.Fatal(e)
 	}
+	// Model an existing ZRJ3 writer, rather than the new default header.
+	old, e := os.OpenFile(h.path, os.O_WRONLY, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = old.WriteAt([]byte(journalMagic), 0); e != nil {
+		old.Close()
+		t.Fatal(e)
+	}
+	old.Close()
 	f, e := os.OpenFile(h.path, os.O_APPEND|os.O_WRONLY, 0600)
 	if e != nil {
 		t.Fatal(e)
@@ -480,5 +495,190 @@ func TestPressureInterruptionIsDurablyVisible(t *testing.T) {
 	}
 	if again.summaryDropped < ts || again.oldestDropped < ts {
 		t.Fatal("interrupted loss not disclosed", again.summaryDropped, again.oldestDropped)
+	}
+}
+
+// Real recording-shaped history: repeated connection metadata, full-width
+// counters, an operation revision, changing routes/coverage and unknown data.
+// Compare raw offline export, canonical API pages, aggregation, old/new
+// segments, a live snapshot, an interrupted seal and derived index recovery.
+func TestLosslessCompactSegmentHistory(t *testing.T) {
+	dir := t.TempDir()
+	b := Backend{ID: "compact"}
+	h, e := openHistory(dir, b, 16<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	// Model an existing ZRJ3 writer, rather than the new default header.
+	old, e := os.OpenFile(h.path, os.O_WRONLY, 0600)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = old.WriteAt([]byte(journalMagic), 0); e != nil {
+		old.Close()
+		t.Fatal(e)
+	}
+	old.Close()
+	base := time.Now().UTC().Truncate(time.Hour).Add(-2 * time.Hour)
+	at := func(i int) string { return timestamp(base.Add(time.Duration(i) * 30 * time.Second)) }
+	previous := timestamp(base.Add(-time.Hour))
+	if e = h.commit([]row{h.event("coverage", previous, previous, "coverage:connections", Data{"stream": "connections", "state": "ok"})}, previous); e != nil {
+		t.Fatal(e)
+	}
+	const n = 100
+	meta := make([]string, n)
+	for i := range meta {
+		for j := 0; j < 30; j++ {
+			meta[i] += digest(fmt.Sprintf("%d/%d", i, j))
+		}
+	}
+	for p := 0; p < 30; p++ {
+		var batch []row
+		for i := 0; i < n; i++ {
+			key := fmt.Sprintf("conn:%d", i)
+			d := Data{"connectionId": key, "host": meta[i], "start": at(0), "chains": []string{"node", "AI"}, "upload": uint64(1<<63) + uint64(p), "download": uint64(1<<63) + uint64(p*10+i), "future": Data{"arbitrary": []any{true, "new-field", json.Number("18446744073709551615")}}}
+			if p >= 15 {
+				d["chains"] = []string{"another-node", "AI"}
+			}
+			if p == 15 {
+				d["counterResetObserved"] = true
+				d["connectionReappeared"] = true
+			}
+			batch = append(batch, h.event("connection", at(p), at(p), key, d))
+		}
+		if p == 2 || p == 20 {
+			v := h.event("operation", at(2), at(p), "", Data{"requested": "node", "outcome": fmt.Sprintf("%d", p)})
+			v.ID = "op:revision"
+			batch = append(batch, v)
+		}
+		if p == 15 {
+			batch = append(batch, h.event("coverage", at(p), at(p), "coverage:connections", Data{"stream": "connections", "state": "partial"}))
+		}
+		if e = h.commit(batch, at(p)); e != nil {
+			t.Fatal(e)
+		}
+	}
+	if len(h.segments) != 1 || h.size < 64<<10 {
+		t.Fatal("fixture did not produce an old segment and compactable tail")
+	}
+	oldSize := h.size
+	export := func(name string) []byte {
+		t.Helper()
+		path := filepath.Join(t.TempDir(), name)
+		if e := exportLegacyJournal(dir, b, path); e != nil {
+			t.Fatal(e)
+		}
+		raw, e := os.ReadFile(path)
+		if e != nil {
+			t.Fatal(e)
+		}
+		return raw
+	}
+	before := export("before.jsonl")
+	view, release, e := h.snapshot(context.Background())
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer release()
+	beforePage, e := view.pageSnapshot(context.Background(), "", "", "", "", 200, nil)
+	if e != nil {
+		t.Fatal(e)
+	}
+	beforeAggregate := h.aggregate(at(0), at(29), nil, 30)
+	if e = h.compactActive(); e != nil {
+		t.Fatal(e)
+	}
+	if h.size >= oldSize*3/4 {
+		t.Fatalf("expected useful compression on repeated metadata: %d -> %d", oldSize, h.size)
+	}
+	f, e := os.Open(h.path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	var header [frameHeaderSize]byte
+	magic, _, he := journalHeader(f)
+	_, e = f.ReadAt(header[:], int64(journalHeaderSize))
+	f.Close()
+	if he != nil || magic != compactJournalMagic {
+		t.Fatal("new active journal format not identified", he)
+	}
+	if e != nil || binary.BigEndian.Uint32(header[:4])&compactFrameFlag == 0 {
+		t.Fatal("compact frame format not identified", e)
+	}
+	// A concurrent snapshot created before the atomic active-file replacement
+	// can still read its exact original physical offsets.
+	snapPage, e := view.pageSnapshot(context.Background(), "", "", "", "", 200, nil)
+	if e != nil || !bytes.Equal(encoded(snapPage["events"]), encoded(beforePage["events"])) {
+		t.Fatal("snapshot changed across compact publication", e)
+	}
+	if !bytes.Equal(before, export("interrupted.jsonl")) {
+		t.Fatal("raw export changed after compact publication before seal")
+	}
+	// Simulate a crash after active replacement but before seal.
+	reopened, e := openHistory(dir, b, 16<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if e = reopened.sealActive(); e != nil {
+		t.Fatal(e)
+	}
+	if len(reopened.segments) != 2 {
+		t.Fatal("mixed archive lost a segment")
+	}
+	if e = os.Remove(segmentPath(reopened.segmentDir(), 1) + ".idx"); e != nil {
+		t.Fatal(e)
+	}
+	reopened, e = openHistory(dir, b, 16<<20)
+	if e != nil {
+		t.Fatal(e)
+	}
+	if !bytes.Equal(before, export("sealed.jsonl")) {
+		t.Fatal("mixed archive raw export changed")
+	}
+	afterPage, e := reopened.page("", "", "", "", 200, nil)
+	if e != nil || !bytes.Equal(encoded(afterPage["events"]), encoded(beforePage["events"])) || beforePage["nextCursor"] != afterPage["nextCursor"] {
+		t.Fatal("page changed", e)
+	}
+	afterAggregate := reopened.aggregate(at(0), at(29), nil, 30)
+	if !bytes.Equal(encoded(beforeAggregate), encoded(afterAggregate)) {
+		t.Fatal("aggregate changed")
+	}
+	ops, e := reopened.page("", "", "operation", "", 100, nil)
+	if e != nil || len(ops["events"].([]Event)) != 1 || ops["events"].([]Event)[0].Data["outcome"] != "20" {
+		t.Fatal("canonical receipt revision changed", e)
+	}
+	t.Logf("compact fixture: active bytes=%d -> %d, rows=%d", oldSize, reopened.segments[1].Size, reopened.rowCount)
+}
+
+func TestCompactFrameBoundsAndCorruption(t *testing.T) {
+	enc, e := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer enc.Close()
+	raw := []byte("{\"opaque\":123}\n")
+	var buf bytes.Buffer
+	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
+		t.Fatal(e)
+	}
+	_, roundtrip, e := readFrameRaw(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()))
+	if e != nil || !bytes.Equal(raw, roundtrip) {
+		t.Fatal("raw roundtrip", e)
+	}
+	corrupt := bytes.Clone(buf.Bytes())
+	corrupt[len(corrupt)-1] ^= 1
+	if _, _, e = readFrameRaw(bytes.NewReader(corrupt), 0, int64(len(corrupt))); e == nil {
+		t.Fatal("compact checksum corruption accepted")
+	}
+	for _, declared := range []uint32{1, compactRawLimit + 1} {
+		corrupt = bytes.Clone(buf.Bytes())
+		binary.BigEndian.PutUint32(corrupt[4:8], declared)
+		binary.BigEndian.PutUint32(corrupt[8:12], crc32.ChecksumIEEE(corrupt[:8]))
+		if _, _, e = readFrameRaw(bytes.NewReader(corrupt), 0, int64(len(corrupt))); e == nil {
+			t.Fatal("invalid compact raw size accepted")
+		}
+	}
+	if _, _, e = readFrameRaw(bytes.NewReader(buf.Bytes()[:buf.Len()-1]), 0, int64(buf.Len()-1)); e != io.ErrUnexpectedEOF {
+		t.Fatal("truncated frame not detected", e)
 	}
 }

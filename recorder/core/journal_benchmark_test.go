@@ -2,6 +2,9 @@ package recorder
 
 import (
 	"bufio"
+	"bytes"
+	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -379,4 +382,141 @@ func TestLocalMigrationSpaceReclaim(t *testing.T) {
 		t.Fatal("space accounting mismatch")
 	}
 	t.Logf("originalBytes=%d migratedWithLegacy=%d temporarilyWithVerifiedExport=%d afterRetiringDisposableCopies=%d activeRows=%d reclaimedLegacyBytes=%d", n, migratedTotal, withExport, reclaimedTotal, count, n)
+}
+
+// An optional exact-history comparison on a private original ZRJ3 file.
+// The source is held open and only its complete captured prefix is copied
+// into the test directory. Compaction of legacy segments here models
+// steady-state newly sealed history; production never rewrites that archive.
+func TestLocalSealedCodecBenchmark(t *testing.T) {
+	path := os.Getenv("ZASHBOARD_RECORDER_BENCHMARK_ZRJ")
+	if path == "" {
+		t.Skip("optional local ZRJ benchmark")
+	}
+	src, e := os.Open(path)
+	if e != nil {
+		t.Fatal(e)
+	}
+	defer src.Close()
+	id := strings.TrimSuffix(filepath.Base(path), ".journal")
+	b := Backend{ID: id}
+	frames, end, e := scanFrames(src, id, true, nil)
+	if e != nil || len(frames) == 0 {
+		t.Fatal("source scan", e)
+	}
+	dir := t.TempDir()
+	dst, e := os.Create(filepath.Join(dir, id+".journal"))
+	if e != nil {
+		t.Fatal(e)
+	}
+	if _, e = io.Copy(dst, io.NewSectionReader(src, 0, end)); e != nil {
+		t.Fatal(e)
+	}
+	dst.Close()
+	src.Close()
+	budget := int64(256 << 20)
+	if end >= budget/2 {
+		t.Fatal("fixture exceeds comparison budget")
+	}
+	h, e := openHistory(dir, b, budget)
+	if e != nil {
+		t.Fatal(e)
+	}
+	first, last := "", ""
+	for _, m := range h.segments {
+		if first == "" || m.Min < first {
+			first = m.Min
+		}
+		last = max(last, m.Max)
+	}
+	// An exact export hash avoids materializing a large uncompressed file.
+	hash := func(h *history) ([32]byte, int) {
+		d := sha256.New()
+		count := 0
+		r, close, e := h.openReader()
+		if e != nil {
+			t.Fatal(e)
+		}
+		defer close()
+		e = h.eachFrame(func(journalFrame) bool { return true }, false, func(fm journalFrame) error {
+			_, raw, e := readFrameRaw(r, fm.offset, fm.size)
+			if e != nil {
+				return e
+			}
+			d.Write(raw)
+			count += fm.count
+			return nil
+		})
+		if e != nil {
+			t.Fatal(e)
+		}
+		var sum [32]byte
+		copy(sum[:], d.Sum(nil))
+		return sum, count
+	}
+	orig, count := hash(h)
+	asOf, e := time.Parse(time.RFC3339Nano, last)
+	if e != nil {
+		t.Fatal(e)
+	}
+	from := timestamp(asOf.Add(-2 * time.Hour))
+	query := func(h *history) (Data, Data, Data) {
+		start := time.Now()
+		page, e := h.page("", "", "", "", 100, nil)
+		if e != nil {
+			t.Fatal(e)
+		}
+		pageElapsed := time.Since(start)
+		start = time.Now()
+		aggregate := h.aggregate(from, last, nil, 30)
+		aggregateElapsed := time.Since(start)
+		start = time.Now()
+		overview, e := h.overview(context.Background(), asOf, 30)
+		if e != nil {
+			t.Fatal(e)
+		}
+		runtime.GC()
+		var ms runtime.MemStats
+		runtime.ReadMemStats(&ms)
+		t.Logf("physical=%d archive=%d rows=%d segments=%d page100=%s aggregate2h=%s overview24h=%s heapAfterGC=%d", h.totalBytes(), h.archiveBytes(), h.rowCount, len(h.segments), pageElapsed, aggregateElapsed, time.Since(start), ms.HeapAlloc)
+		return page, aggregate, overview
+	}
+	beforePage, beforeAggregate, beforeOverview := query(h)
+	start := time.Now()
+	for _, m := range h.segments {
+		path := segmentPath(h.segmentDir(), m.Seq)
+		_, fs, e := inspectSegment(path, id, m.Seq, m.Size, true)
+		if e != nil {
+			t.Fatal(e)
+		}
+		for i := range fs {
+			fs[i].offset -= m.Seq * segmentStride
+		}
+		candidate := history{path: path, id: id, size: m.Size, budget: budget, frames: fs, legacySHA: h.legacySHA, seq: m.Seq}
+		if e = candidate.compactActive(); e != nil {
+			t.Fatal(e)
+		}
+		if e = writeSegmentIndex(path, describeSegment(m.Seq, candidate.size, m.Legacy, candidate.frames), candidate.frames); e != nil {
+			t.Fatal(e)
+		}
+	}
+	t.Logf("single-pass verified compaction=%s originalPhysicalBytes=%d retainedRows=%d", time.Since(start), end, count)
+	start = time.Now()
+	h, e = openHistory(dir, b, budget)
+	if e != nil {
+		t.Fatal(e)
+	}
+	t.Logf("reopen=%s", time.Since(start))
+	sum, n := hash(h)
+	if sum != orig || n != count {
+		t.Fatal("original raw hash/count changed")
+	}
+	afterPage, afterAggregate, afterOverview := query(h)
+	if !bytes.Equal(encoded(beforePage["events"]), encoded(afterPage["events"])) ||
+		beforePage["nextCursor"] != afterPage["nextCursor"] || !bytes.Equal(encoded(beforeAggregate), encoded(afterAggregate)) {
+		t.Fatal("historical page or aggregate changed")
+	}
+	// Overview can classify a bounded scan as incomplete on timeout. Log
+	// equivalence without treating wall-clock scheduling as data loss.
+	t.Logf("rawSHAAndCountEqual=true pageAndAggregateEqual=true overviewEqual=%t", bytes.Equal(encoded(beforeOverview), encoded(afterOverview)))
 }
