@@ -41,14 +41,27 @@ type frameMeta struct {
 	Bloom                          []uint64
 	Duplicates                     bool
 	Compact                        bool
+	ConnectionBytes, OtherBytes    int64
 }
 
 func describeFrame(f journalFrame) frameMeta {
-	return frameMeta{Offset: f.offset, Size: f.size, Min: f.min, Max: f.max, HealthMin: f.healthMinAt, HealthMax: f.healthMaxAt, MinAt: f.minAt, MaxAt: f.maxAt, CustomIDs: f.customIDs, Kinds: f.kinds, Count: f.count, Bloom: f.bloom, Duplicates: f.duplicates, Compact: f.compact}
+	return frameMeta{Offset: f.offset, Size: f.size, Min: f.min, Max: f.max, HealthMin: f.healthMinAt, HealthMax: f.healthMaxAt, MinAt: f.minAt, MaxAt: f.maxAt, CustomIDs: f.customIDs, Kinds: f.kinds, Count: f.count, Bloom: f.bloom, Duplicates: f.duplicates, Compact: f.compact, ConnectionBytes: f.connectionBytes, OtherBytes: f.otherBytes}
 }
 func (v frameMeta) frame(base int64) journalFrame {
-	return journalFrame{offset: base + v.Offset, size: v.Size, min: v.Min, max: v.Max, healthMinAt: v.HealthMin, healthMaxAt: v.HealthMax, minAt: v.MinAt, maxAt: v.MaxAt, customIDs: v.CustomIDs, kinds: v.Kinds, count: v.Count, bloom: v.Bloom, duplicates: v.Duplicates, compact: v.Compact}
+	return journalFrame{offset: base + v.Offset, size: v.Size, min: v.Min, max: v.Max, healthMinAt: v.HealthMin, healthMaxAt: v.HealthMax, minAt: v.MinAt, maxAt: v.MaxAt, customIDs: v.CustomIDs, kinds: v.Kinds, count: v.Count, bloom: v.Bloom, duplicates: v.Duplicates, compact: v.Compact, connectionBytes: v.ConnectionBytes, otherBytes: v.OtherBytes}
 }
+
+// Only the nonlegacy writer creates compact blocks. Their presence is
+// durable provenance even when the optional segment index became unavailable.
+func containsCompactFrame(frames []journalFrame) bool {
+	for _, f := range frames {
+		if f.compact {
+			return true
+		}
+	}
+	return false
+}
+
 func describeSegment(seq, size int64, legacy bool, frames []journalFrame) segmentMeta {
 	m := segmentMeta{Seq: seq, Size: size, Legacy: legacy}
 	for _, f := range frames {
@@ -120,7 +133,9 @@ func loadSegmentIndex(path string, seq int64, size int64, withFrames bool) (segm
 	off := int64(journalHeaderSize)
 	count := 0
 	for _, r := range rows {
-		if r.Offset != off || r.Size <= 0 || off+r.Size > size {
+		if r.Offset != off || r.Size <= 0 || off+r.Size > size ||
+			(r.Compact && (r.ConnectionBytes <= 0 || r.ConnectionBytes > r.Size || r.OtherBytes <= 0 || r.OtherBytes > r.Size)) ||
+			(!r.Compact && (r.ConnectionBytes != 0 || r.OtherBytes != 0)) {
 			return m, nil, errors.New("invalid segment frame index")
 		}
 		off += r.Size
@@ -183,7 +198,7 @@ func inspectSegment(path, id string, seq, size int64, withFrames bool) (segmentM
 	if n != size {
 		return m, nil, errors.New("segment size mismatch")
 	}
-	m = describeSegment(seq, size, true, fs)
+	m = describeSegment(seq, size, !containsCompactFrame(fs), fs)
 	if st, se := os.Stat(path + ".idx"); se == nil {
 		m.IndexBytes = st.Size()
 	}

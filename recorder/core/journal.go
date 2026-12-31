@@ -27,16 +27,17 @@ const (
 )
 
 type journalFrame struct {
-	offset, size             int64
-	min, max                 string
-	minAt, maxAt             string
-	customIDs                bool
-	healthMinAt, healthMaxAt string
-	kinds                    uint16
-	count                    int
-	bloom                    []uint64
-	duplicates               bool
-	compact                  bool
+	offset, size                int64
+	min, max                    string
+	minAt, maxAt                string
+	customIDs                   bool
+	healthMinAt, healthMaxAt    string
+	kinds                       uint16
+	count                       int
+	bloom                       []uint64
+	duplicates                  bool
+	compact                     bool
+	connectionBytes, otherBytes int64
 }
 
 func kindBit(k string) uint16 {
@@ -169,69 +170,81 @@ func writeFrame(w io.Writer, raw []byte, remaining ...int64) (int64, error) {
 // The frame envelope remains compatible with the original ZRJ3 gzip
 // members. The high bit of the compressed length identifies a sealed
 // Zstandard block; older readers reject it instead of misreading data.
-func readFrameRaw(r io.ReaderAt, offset, remaining int64) (journalFrame, []byte, error) {
+func readFrameContent(r io.ReaderAt, offset, remaining int64, selection laneSelection) (journalFrame, framePayload, error) {
 	f := journalFrame{offset: offset}
 	var hdr [frameHeaderSize]byte
 	if remaining < frameHeaderSize {
-		return f, nil, io.ErrUnexpectedEOF
+		return f, framePayload{}, io.ErrUnexpectedEOF
 	}
 	if _, e := r.ReadAt(hdr[:], offset); e != nil {
-		return f, nil, e
+		return f, framePayload{}, e
 	}
 	if binary.BigEndian.Uint32(hdr[8:12]) != crc32.ChecksumIEEE(hdr[:8]) {
-		return f, nil, errors.New("journal frame header checksum mismatch")
+		return f, framePayload{}, errors.New("journal frame header checksum mismatch")
 	}
 	encodedSize := binary.BigEndian.Uint32(hdr[:4])
-	compact := encodedSize&compactFrameFlag != 0
-	f.compact = compact
+	f.compact = encodedSize&compactFrameFlag != 0
 	n, raw := int64(encodedSize&^compactFrameFlag), int64(binary.BigEndian.Uint32(hdr[4:8]))
-	limit := int64(frameRawLimit)
-	if compact {
-		limit = compactRawLimit
+	limit, overhead := int64(frameRawLimit), int64(65536)
+	if f.compact {
+		limit, overhead = compactRawLimit, compactLaneOverhead
 	}
-	if n <= 0 || n > limit+65536 || raw <= 0 || raw > limit {
-		return f, nil, errors.New("invalid journal frame size")
+	if n <= 0 || n > limit+overhead || raw <= 0 || raw > limit {
+		return f, framePayload{}, errors.New("invalid journal frame size")
 	}
 	f.size = n + frameHeaderSize
 	if f.size > remaining {
-		return f, nil, io.ErrUnexpectedEOF
+		return f, framePayload{}, io.ErrUnexpectedEOF
 	}
 	section := io.NewSectionReader(r, offset+frameHeaderSize, n)
-	if compact {
-		data, e := decodeCompactFrame(section, int(n), int(raw))
-		return f, data, e
+	if f.compact {
+		payload, e := readCompactFrame(section, &f, int(n), int(raw), selection)
+		return f, payload, e
 	}
 	input := bufio.NewReader(section)
 	z, e := gzip.NewReader(input)
 	if e != nil {
-		return f, nil, fmt.Errorf("invalid journal gzip header: %w", e)
+		return f, framePayload{}, fmt.Errorf("invalid journal gzip header: %w", e)
 	}
 	defer z.Close()
 	z.Multistream(false)
 	data := make([]byte, int(raw))
 	if _, e = io.ReadFull(z, data); e != nil {
-		return f, nil, fmt.Errorf("invalid journal frame: %w", e)
+		return f, framePayload{}, fmt.Errorf("invalid journal frame: %w", e)
 	}
 	var extra [1]byte
 	if n, e := io.ReadFull(z, extra[:]); e != io.EOF || n != 0 {
-		return f, nil, errors.New("journal frame raw length or checksum mismatch")
+		return f, framePayload{}, errors.New("journal frame raw length or checksum mismatch")
 	}
 	consumed, e := section.Seek(0, io.SeekCurrent)
 	if e != nil || consumed-int64(input.Buffered()) != n {
-		return f, nil, errors.New("journal frame compressed length mismatch")
+		return f, framePayload{}, errors.New("journal frame compressed length mismatch")
 	}
-	return f, data, nil
+	return f, framePayload{raw: data}, nil
+}
+
+func readFrameRaw(r io.ReaderAt, offset, remaining int64) (journalFrame, []byte, error) {
+	f, p, e := readFrameContent(r, offset, remaining, laneAll)
+	return f, p.raw, e
 }
 
 func readFrame(r io.ReaderAt, offset, remaining int64, id string, buildIndex bool, visit func(row) error, masks ...uint16) (journalFrame, error) {
-	f, data, e := readFrameRaw(r, offset, remaining)
+	selection := laneAll
+	if !buildIndex {
+		selection = selectLane(masks)
+	}
+	f, payload, e := readFrameContent(r, offset, remaining, selection)
 	if e != nil {
 		return f, e
 	}
-	return indexFrame(f, data, id, buildIndex, visit, masks...)
+	if payload.selection != laneAll {
+		return visitCompactLane(f, payload, id, visit)
+	}
+	return indexFrame(f, payload, id, buildIndex, visit)
 }
 
-func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit func(row) error, masks ...uint16) (journalFrame, error) {
+func indexFrame(f journalFrame, payload framePayload, id string, buildIndex bool, visit func(row) error) (journalFrame, error) {
+	data := payload.raw
 	var local map[string]bool
 	if buildIndex {
 		f.bloom = make([]uint64, max(4, (len(data)/100*12+63)/64))
@@ -244,22 +257,12 @@ func indexFrame(f journalFrame, data []byte, id string, buildIndex bool, visit f
 		}
 		line := data[:end+1]
 		data = data[end+1:]
-		prefixKind, prefixOK := uint16(0), false
-		if f.compact {
-			prefixKind, prefixOK = compactPrefixKind(line)
-			if !buildIndex && len(masks) > 0 && masks[0] != 0 && prefixOK && prefixKind&masks[0] == 0 {
-				// Sealing verifies the prefix kind against the decoded row.
-				// Noncanonical layouts always fall back to the full decoder.
-				f.count++
-				continue
-			}
-		}
 		v, e := parseRow(line, id)
 		if e != nil {
 			return f, e
 		}
-		if prefixOK && prefixKind != kindBit(v.Kind) {
-			return f, errCompactPrefix
+		if f.compact && (f.count >= payload.count || connectionAt(payload.order, f.count) != (v.Kind == "connection")) {
+			return f, errors.New("compact journal row differs from lane")
 		}
 		v.frameOffset, v.ordinal = f.offset, f.count
 		if buildIndex {
@@ -463,7 +466,7 @@ func ensureScratch(dir string, bytes int64) error {
 // Preserve the exact physical suffix before any automatic tail repair. The
 // suffix contains only this backend's private journal bytes and is not queried.
 func preserveTornTail(path string, offset, length int64) error {
-	if length <= 0 || length > compactRawLimit+65536+frameHeaderSize {
+	if length <= 0 || length > compactRawLimit+compactLaneOverhead+frameHeaderSize {
 		return errors.New("unexpected damaged tail length; original left untouched")
 	}
 	if e := ensureScratch(filepath.Dir(path), length); e != nil {

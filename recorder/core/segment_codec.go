@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/json"
 	"errors"
 	"hash/crc32"
 	"io"
@@ -14,65 +15,140 @@ import (
 )
 
 const (
-	compactFrameFlag uint32 = 1 << 31
-	compactRawLimit         = 4 << 20
+	compactFrameFlag      = uint32(1 << 31)
+	compactRawLimit       = 4 << 20
+	compactLaneHeaderSize = 16
+	// One bit per row, plus the bounded Zstd frame overhead.
+	compactLaneOverhead = compactRawLimit/8 + 65536
 )
 
-var errCompactPrefix = errors.New("compact journal row prefix differs from decoded kind")
+type laneSelection uint8
 
-// Recorder's own JSON row order is id, backendId, kind, then payload. A
-// masked query can skip parsing the unrelated payloads in a verified sealed
-// block. Only a literal canonical prefix is recognized; escapes, rearranged
-// fields or other valid layouts fall back to ordinary JSON decoding. During
-// sealing (and index rebuild) every recognized prefix is checked against the
-// fully decoded kind, including legacy/custom rows with duplicate JSON keys.
-func compactPrefixKind(line []byte) (uint16, bool) {
-	for _, prefix := range []string{`{"id":"`, `","backendId":"`, `","kind":"`} {
-		if !bytes.HasPrefix(line, []byte(prefix)) {
-			return 0, false
-		}
-		line = line[len(prefix):]
-		end := bytes.IndexByte(line, '"')
-		if end < 0 || bytes.IndexByte(line[:end], '\\') >= 0 {
-			return 0, false
-		}
-		if prefix == `","kind":"` {
-			if end+1 >= len(line) || line[end+1] != ',' {
-				return 0, false
-			}
-			return kindBit(string(line[:end])), true
-		}
-		line = line[end:]
+const (
+	laneAll laneSelection = iota
+	laneConnections
+	laneOther
+)
+
+func selectLane(masks []uint16) laneSelection {
+	if len(masks) == 0 || masks[0] == 0 {
+		return laneAll
 	}
-	return 0, false
+	connection := kindBit("connection")
+	if masks[0] == connection {
+		return laneConnections
+	}
+	if masks[0]&connection == 0 {
+		return laneOther
+	}
+	return laneAll
 }
 
-// Zstandard is used only for sealed blocks, never for the durable poll
-// append. A block retains the original row bytes, including unknown fields,
-// numbers, physical order and duplicate revisions, without schema-specific
-// reconstruction. Each block can be decoded independently.
+type framePayload struct {
+	raw, order []byte
+	count      int
+	selection  laneSelection
+}
+
+func connectionAt(order []byte, i int) bool {
+	return order[i/8]&(1<<uint(i%8)) != 0
+}
+
+func takeRow(data []byte) ([]byte, []byte, error) {
+	end := bytes.IndexByte(data, '\n')
+	if end < 0 || end+1 > frameRawLimit {
+		return nil, nil, errors.New("incomplete or oversized journal row")
+	}
+	return data[:end+1], data[end+1:], nil
+}
+
+// Seal two independent standard Zstandard streams of opaque JSON rows. A
+// checksummed bit per original row records its lane, so full export restores
+// the exact byte order and selective queries retain original ordinals. No
+// data fields are reconstructed, normalized, or truncated.
 func writeCompactFrame(w io.Writer, enc *zstd.Encoder, raw []byte) (int64, error) {
 	if len(raw) == 0 || len(raw) > compactRawLimit {
 		return 0, errors.New("invalid compact journal block size")
 	}
-	compressed := enc.EncodeAll(raw, nil)
-	if len(compressed) == 0 || len(compressed) > compactRawLimit+65536 {
+	var order []byte
+	count, connRaw := 0, 0
+	for data := raw; len(data) > 0; {
+		line, rest, e := takeRow(data)
+		if e != nil {
+			return 0, e
+		}
+		var header struct {
+			Kind string `json:"kind"`
+		}
+		if e = json.Unmarshal(line, &header); e != nil {
+			return 0, e
+		}
+		if count%8 == 0 {
+			order = append(order, 0)
+		}
+		if header.Kind == "connection" {
+			order[count/8] |= 1 << uint(count%8)
+			connRaw += len(line)
+		}
+		count++
+		data = rest
+	}
+	// One bounded allocation for both lanes avoids growth copies and
+	// retains the original row order within each lane.
+	lanesRaw := make([]byte, len(raw))
+	co, oo := 0, connRaw
+	data := raw
+	for i := 0; i < count; i++ {
+		line, rest, e := takeRow(data)
+		if e != nil {
+			return 0, e
+		}
+		if connectionAt(order, i) {
+			co += copy(lanesRaw[co:connRaw], line)
+		} else {
+			oo += copy(lanesRaw[oo:], line)
+		}
+		data = rest
+	}
+	encode := func(data []byte) []byte {
+		if len(data) == 0 {
+			return nil
+		}
+		return enc.EncodeAll(data, nil)
+	}
+	cz, oz := encode(lanesRaw[:connRaw]), encode(lanesRaw[connRaw:])
+	var lanes [compactLaneHeaderSize]byte
+	binary.BigEndian.PutUint32(lanes[:4], uint32(count))
+	binary.BigEndian.PutUint32(lanes[4:8], uint32(connRaw))
+	binary.BigEndian.PutUint32(lanes[8:12], uint32(len(cz)))
+	binary.BigEndian.PutUint32(lanes[12:16], crc32.Update(crc32.ChecksumIEEE(lanes[:12]), crc32.IEEETable, order))
+	n := len(lanes) + len(order) + len(cz) + len(oz)
+	if n > compactRawLimit+compactLaneOverhead {
 		return 0, errors.New("invalid compact journal encoded size")
 	}
 	var hdr [frameHeaderSize]byte
-	binary.BigEndian.PutUint32(hdr[:4], uint32(len(compressed))|compactFrameFlag)
+	binary.BigEndian.PutUint32(hdr[:4], uint32(n)|compactFrameFlag)
 	binary.BigEndian.PutUint32(hdr[4:8], uint32(len(raw)))
 	binary.BigEndian.PutUint32(hdr[8:12], crc32.ChecksumIEEE(hdr[:8]))
-	if _, e := w.Write(hdr[:]); e != nil {
-		return 0, e
+	for _, p := range [][]byte{hdr[:], lanes[:], order, cz, oz} {
+		if written, e := w.Write(p); e != nil {
+			return 0, e
+		} else if written != len(p) {
+			return 0, io.ErrShortWrite
+		}
 	}
-	n, e := w.Write(compressed)
-	return int64(n + frameHeaderSize), e
+	return int64(frameHeaderSize + n), nil
 }
 
-func decodeCompactFrame(r io.Reader, compressed, raw int) ([]byte, error) {
+func decodeLane(r io.ReaderAt, offset int64, compressed, raw int) ([]byte, error) {
+	if raw == 0 && compressed == 0 {
+		return nil, nil
+	}
+	if raw <= 0 || compressed <= 0 {
+		return nil, errors.New("invalid compact journal lane size")
+	}
 	input := make([]byte, compressed)
-	if _, e := io.ReadFull(r, input); e != nil {
+	if _, e := r.ReadAt(input, offset); e != nil {
 		return nil, e
 	}
 	dec, e := zstd.NewReader(nil, zstd.WithDecoderConcurrency(1), zstd.WithDecoderMaxWindow(compactRawLimit),
@@ -86,9 +162,106 @@ func decodeCompactFrame(r io.Reader, compressed, raw int) ([]byte, error) {
 		return nil, e
 	}
 	if len(data) != raw {
-		return nil, errors.New("compact journal frame raw length mismatch")
+		return nil, errors.New("compact journal lane raw length mismatch")
 	}
 	return data, nil
+}
+
+func readCompactFrame(r io.ReaderAt, f *journalFrame, compressed, raw int, selection laneSelection) (framePayload, error) {
+	var header [compactLaneHeaderSize]byte
+	if compressed < len(header) {
+		return framePayload{}, errors.New("invalid compact journal lane header")
+	}
+	if _, e := r.ReadAt(header[:], 0); e != nil {
+		return framePayload{}, e
+	}
+	count := int(binary.BigEndian.Uint32(header[:4]))
+	cr := int(binary.BigEndian.Uint32(header[4:8]))
+	cn := int(binary.BigEndian.Uint32(header[8:12]))
+	if count <= 0 || count > raw/2 || cr < 0 || cr > raw || cn < 0 {
+		return framePayload{}, errors.New("invalid compact journal lane metadata")
+	}
+	orderLen := (count + 7) / 8
+	base := len(header) + orderLen
+	on, oraw := compressed-base-cn, raw-cr
+	if base > compressed || cn > compressed-base || (cr == 0) != (cn == 0) || (oraw == 0) != (on == 0) {
+		return framePayload{}, errors.New("invalid compact journal lane boundaries")
+	}
+	order := make([]byte, orderLen)
+	if _, e := r.ReadAt(order, int64(len(header))); e != nil {
+		return framePayload{}, e
+	}
+	if binary.BigEndian.Uint32(header[12:]) != crc32.Update(crc32.ChecksumIEEE(header[:12]), crc32.IEEETable, order) {
+		return framePayload{}, errors.New("compact journal order checksum mismatch")
+	}
+	f.connectionBytes = int64(frameHeaderSize + base + cn)
+	f.otherBytes = int64(frameHeaderSize + base + on)
+	var conn, other []byte
+	var e error
+	if selection != laneOther {
+		conn, e = decodeLane(r, int64(base), cn, cr)
+		if e != nil {
+			return framePayload{}, e
+		}
+	}
+	if selection != laneConnections {
+		other, e = decodeLane(r, int64(base+cn), on, oraw)
+		if e != nil {
+			return framePayload{}, e
+		}
+	}
+	if selection == laneConnections {
+		return framePayload{conn, order, count, selection}, nil
+	}
+	if selection == laneOther {
+		return framePayload{other, order, count, selection}, nil
+	}
+	data := make([]byte, 0, raw)
+	for i := 0; i < count; i++ {
+		lane := &other
+		if connectionAt(order, i) {
+			lane = &conn
+		}
+		line, rest, e := takeRow(*lane)
+		if e != nil {
+			return framePayload{}, e
+		}
+		*lane = rest
+		data = append(data, line...)
+	}
+	if len(conn) != 0 || len(other) != 0 || len(data) != raw {
+		return framePayload{}, errors.New("compact journal order or raw size mismatch")
+	}
+	return framePayload{raw: data, order: order, count: count}, nil
+}
+
+func visitCompactLane(f journalFrame, p framePayload, id string, visit func(row) error) (journalFrame, error) {
+	for i := 0; i < p.count; i++ {
+		connection := connectionAt(p.order, i)
+		if connection != (p.selection == laneConnections) {
+			continue
+		}
+		line, rest, e := takeRow(p.raw)
+		if e != nil {
+			return f, e
+		}
+		p.raw = rest
+		v, e := parseRow(line, id)
+		if e != nil || (v.Kind == "connection") != connection {
+			return f, errors.New("compact journal row differs from lane")
+		}
+		v.frameOffset, v.ordinal = f.offset, i
+		f.observe(v)
+		if visit != nil {
+			if e = visit(v); e != nil {
+				return f, e
+			}
+		}
+	}
+	if len(p.raw) != 0 {
+		return f, errors.New("compact journal lane count mismatch")
+	}
+	return f, nil
 }
 
 // Compact one bounded active segment, before the existing seal rename. The
@@ -102,7 +275,7 @@ func (h *history) compactActive() error {
 	if h.legacyActive || len(h.frames) < 2 || h.size < 64<<10 {
 		return nil
 	}
-	if e := ensureScratch(filepath.Dir(h.path), h.size+compactRawLimit); e != nil {
+	if e := ensureScratch(filepath.Dir(h.path), h.size+compactRawLimit+compactLaneOverhead); e != nil {
 		return nil
 	}
 	src, e := os.Open(h.path)
@@ -172,15 +345,12 @@ func (h *history) compactActive() error {
 	verified := sha256.New()
 	var frames []journalFrame
 	for off := int64(journalHeaderSize); off < size; {
-		fm, data, e := readFrameRaw(dst, off, size-off)
+		fm, payload, e := readFrameContent(dst, off, size-off, laneAll)
 		if e != nil {
 			return e
 		}
-		verified.Write(data)
-		fm, e = indexFrame(fm, data, h.id, true, nil)
-		if errors.Is(e, errCompactPrefix) {
-			return nil // unusual legacy JSON is retained in its original frames
-		}
+		verified.Write(payload.raw)
+		fm, e = indexFrame(fm, payload, h.id, true, nil)
 		if e != nil {
 			return e
 		}

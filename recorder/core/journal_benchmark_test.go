@@ -477,7 +477,7 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 			cancel()
 			t.Fatal(e)
 		}
-		scan := &journalScanBudget{ctx: ctx, bytes: 32 << 20, frames: 4096, cacheLimit: min(4<<20, view.budget/8)}
+		scan := &journalScanBudget{ctx: ctx, bytes: 32 << 20, frames: 4096}
 		overview, e := view.overviewSnapshot(asOf, 30, 4096, scan)
 		release()
 		cancel()
@@ -485,7 +485,7 @@ func TestLocalSealedCodecBenchmark(t *testing.T) {
 			t.Fatal(e)
 		}
 		overviewElapsed := time.Since(start)
-		t.Logf("overview physicalReadBytes=%d physicalReadFrames=%d cacheHits=%d cachePeak=%d", (32<<20)-scan.bytes, 4096-scan.frames, scan.cacheHits, scan.cachePeak)
+		t.Logf("overview physicalReadBytes=%d physicalReadFrames=%d", (32<<20)-scan.bytes, 4096-scan.frames)
 		runtime.GC()
 		var ms runtime.MemStats
 		runtime.ReadMemStats(&ms)

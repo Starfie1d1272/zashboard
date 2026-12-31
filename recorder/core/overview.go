@@ -40,7 +40,7 @@ func (h *history) overviewWithBudget(ctx context.Context, end time.Time, interva
 		return nil, e
 	}
 	defer release()
-	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit, cacheLimit: min(4<<20, view.budget/8)}
+	scan := &journalScanBudget{ctx: ctx, bytes: byteLimit, frames: frameLimit}
 	return view.overviewSnapshot(end, interval, frameLimit, scan)
 }
 
@@ -54,8 +54,46 @@ func (h *history) overviewSnapshot(end time.Time, interval, frameLimit int, scan
 			scanErr = e
 		}
 	}
+	asOf := timestamp(end)
+	start := end.Add(-24 * time.Hour)
+	from := timestamp(start)
+	// A health result can refer to an earlier probe time, so original
+	// health timestamps and coverage observation timestamps have separate
+	// window predicates. Collect only lightweight descriptors for this
+	// query's 24 hours, not full retained indexes or Bloom filters.
+	var catalog []journalFrame
+	catalogReady := h.eachFrame(func(f journalFrame) bool {
+		return (f.kinds&kindBit("coverage") != 0 && f.max >= from && f.min <= asOf) ||
+			(f.kinds&kindBit("health") != 0 && f.healthMaxAt >= from && f.healthMinAt <= asOf && f.min <= asOf)
+	}, true, func(f journalFrame) error {
+		if e := scan.check(); e != nil {
+			return e
+		}
+		if len(catalog) >= frameLimit {
+			return errJournalScanLimit
+		}
+		f.bloom = nil // canonical lookup still reads the complete derived index
+		catalog = append(catalog, f)
+		return nil
+	}) == nil
+	if !catalogReady {
+		// Very dense or damaged histories keep the existing bounded,
+		// recent-first scan path and its normal error/coverage semantics.
+		catalog = nil
+	}
 	candidates := func(match func(journalFrame) bool) ([]journalFrame, error) {
 		var result []journalFrame
+		if catalogReady {
+			for _, f := range catalog {
+				if e := scan.check(); e != nil {
+					return nil, e
+				}
+				if match(f) {
+					result = append(result, f)
+				}
+			}
+			return result, nil
+		}
 		e := h.eachFrame(match, true, func(f journalFrame) error {
 			if e := scan.check(); e != nil {
 				return e
@@ -71,8 +109,6 @@ func (h *history) overviewSnapshot(end time.Time, interval, frameLimit int, scan
 		}
 		return result, nil
 	}
-	asOf := timestamp(end)
-	start := end.Add(-24 * time.Hour)
 	points := make([]overviewPoint, overviewBins)
 	for i := range points {
 		points[i] = overviewPoint{From: timestamp(start.Add(time.Duration(i) * overviewBucket)), To: timestamp(start.Add(time.Duration(i+1) * overviewBucket))}

@@ -635,6 +635,9 @@ func TestLosslessCompactSegmentHistory(t *testing.T) {
 	if !bytes.Equal(before, export("sealed.jsonl")) {
 		t.Fatal("mixed archive raw export changed")
 	}
+	if reopened.segments[1].Legacy {
+		t.Fatal("compact segment lost nonlegacy provenance during index recovery")
+	}
 	afterPage, e := reopened.page("", "", "", "", 200, nil)
 	if e != nil || !bytes.Equal(encoded(afterPage["events"]), encoded(beforePage["events"])) || beforePage["nextCursor"] != afterPage["nextCursor"] {
 		t.Fatal("page changed", e)
@@ -683,79 +686,70 @@ func TestCompactFrameBoundsAndCorruption(t *testing.T) {
 	}
 }
 
-// A selective read of a compact block may skip the expensive payloads of
-// unrelated rows, but only after sealing has checked prefix semantics. A
-// noncanonical layout uses full decoding and physical ordinals never change.
-func TestCompactMaskedReadPreservesKindAndOrdinals(t *testing.T) {
-	ts := timestamp(time.Now())
-	h := history{id: "masked"}
-	conn := h.event("connection", ts, ts, "", Data{"future": "opaque"})
-	health := h.event("health", ts, ts, "", Data{"node": "n"})
-	noncanonical := fmt.Sprintf("{\"kind\":\"health\",\"backendId\":\"masked\",\"id\":\"custom\",\"at\":%q,\"observedAt\":%q,\"data\":{}}", ts, ts)
-	raw := append(append(append(encoded(conn), '\n'), []byte(noncanonical+"\n")...), append(encoded(health), '\n')...)
-	enc, e := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
-	if e != nil {
-		t.Fatal(e)
-	}
-	defer enc.Close()
-	var buf bytes.Buffer
-	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, true, nil); e != nil {
-		t.Fatal(e)
-	}
-	var matches []int
-	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, false, func(v row) error {
-		if v.Kind == "health" {
-			matches = append(matches, v.ordinal)
-		}
-		return nil
-	}, kindBit("health")); e != nil || len(matches) != 2 || matches[0] != 1 || matches[1] != 2 {
-		t.Fatal("masked compact row offsets changed", matches, e)
-	}
-	// JSON permits a duplicate field; the decoder uses the last value. A
-	// conflicting recognized prefix is not eligible for compact publication.
-	raw = append(encoded(conn)[:len(encoded(conn))-1], []byte(",\"kind\":\"health\"}\n")...)
-	buf.Reset()
-	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
-		t.Fatal(e)
-	}
-	if _, e = readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, true, nil); e != errCompactPrefix {
-		t.Fatal("conflicting kind prefix was not rejected", e)
-	}
+// Physical lane reads must retain original row ordinals, including custom
+// cross-kind identities, and charge exactly the bytes actually read.
+type measuredJournalReader struct {
+	io.ReaderAt
+	bytes int64
 }
 
-func TestCompactScanBudgetChargesCachedBlockOnlyOnce(t *testing.T) {
-	h := history{id: "cache"}
+func (r *measuredJournalReader) ReadAt(p []byte, off int64) (int, error) {
+	n, e := r.ReaderAt.ReadAt(p, off)
+	r.bytes += int64(n)
+	return n, e
+}
+func TestCompactLanesExactSelectiveReads(t *testing.T) {
+	h := history{id: "lane"}
 	ts := timestamp(time.Now())
-	raw := append(encoded(h.event("health", ts, ts, "", Data{"node": "n"})), '\n')
+	conn := h.event("connection", ts, ts, "", Data{"future": "opaque", "download": uint64(1 << 63)})
+	other := h.event("health", ts, ts, "", Data{"node": "n"})
+	other.ID = conn.ID // exact local canonical checks still see both kinds
+	raw := append(append(append(encoded(conn), '\n'), encoded(other)...), '\n')
+	raw = append(raw, append(encoded(conn), '\n')...)
 	enc, e := zstd.NewWriter(nil, zstd.WithEncoderConcurrency(1), zstd.WithEncoderCRC(true))
 	if e != nil {
 		t.Fatal(e)
 	}
 	defer enc.Close()
 	var buf bytes.Buffer
-	n, e := writeCompactFrame(&buf, enc, raw)
-	if e != nil {
-		t.Fatal(e)
-	}
 	if _, e = writeCompactFrame(&buf, enc, raw); e != nil {
 		t.Fatal(e)
 	}
-	fm := journalFrame{size: n, compact: true}
-	scan := &journalScanBudget{ctx: context.Background(), bytes: n, frames: 1, cacheLimit: n}
-	visit := func(v row) error { return nil }
-	if _, e = scan.readFrame(bytes.NewReader(buf.Bytes()), fm, h.id, visit, kindBit("health")); e != nil {
-		t.Fatal(e)
+	fm, e := readFrame(bytes.NewReader(buf.Bytes()), 0, int64(buf.Len()), h.id, true, nil)
+	if e != nil || !fm.duplicates || !fm.compact {
+		t.Fatal("full index missed duplicate or format", e)
 	}
-	// No source reader is supplied on the second lookup: a cache hit must
-	// not access the original file, and the physical-read budget is spent.
-	if _, e = scan.readFrame(nil, fm, h.id, visit, kindBit("health")); e != nil {
-		t.Fatal("cached compact block consumed physical budget", e)
+	for _, mask := range []uint16{kindBit("connection"), kindBit("health")} {
+		expected := fm.otherBytes
+		want := []int{1}
+		if mask == kindBit("connection") {
+			expected, want = fm.connectionBytes, []int{0, 2}
+		}
+		r := &measuredJournalReader{ReaderAt: bytes.NewReader(buf.Bytes())}
+		scan := &journalScanBudget{ctx: context.Background(), bytes: expected, frames: 1}
+		var got []int
+		_, e := scan.readFrame(r, fm, h.id, func(v row) error {
+			got = append(got, v.ordinal)
+			return nil
+		}, mask)
+		if e != nil || r.bytes != expected || scan.bytes != 0 || !bytes.Equal(encoded(got), encoded(want)) {
+			t.Fatal("selective lane bytes/ordinals differ", r.bytes, expected, got, want, e)
+		}
 	}
-	fm.offset = n
-	if _, e = scan.readFrame(bytes.NewReader(buf.Bytes()), fm, h.id, visit, kindBit("health")); e != errJournalScanLimit {
-		t.Fatal("uncached read exceeded scan budget", e)
+	// A damaged order bitmap must be rejected even in a one-lane query;
+	// a damaged connection payload is caught by full verification, while
+	// its independent healthy nonconnection lane remains readable.
+	badOrder := bytes.Clone(buf.Bytes())
+	badOrder[frameHeaderSize+compactLaneHeaderSize] ^= 1
+	if _, e = readFrame(bytes.NewReader(badOrder), 0, int64(len(badOrder)), h.id, false, nil, kindBit("health")); e == nil {
+		t.Fatal("corrupt order bitmap accepted")
+	}
+	badConn := bytes.Clone(buf.Bytes())
+	badConn[fm.connectionBytes-1] ^= 1
+	if _, e = readFrame(bytes.NewReader(badConn), 0, int64(len(badConn)), h.id, true, nil); e == nil {
+		t.Fatal("damaged connection lane accepted by full verification")
+	}
+	if _, e = readFrame(bytes.NewReader(badConn), 0, int64(len(badConn)), h.id, false, nil, kindBit("health")); e != nil {
+		t.Fatal("independent healthy lane unreadable", e)
 	}
 }

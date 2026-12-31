@@ -195,6 +195,11 @@ func openHistory(dir string, b Backend, max int64) (*history, error) {
 	if e != nil {
 		return nil, e
 	}
+	if containsCompactFrame(h.frames) {
+		// Interrupted replacement before the first segment was published
+		// still originated from the nonlegacy writer.
+		h.legacyActive = false
+	}
 	if e = h.index(); e != nil {
 		return nil, e
 	}
