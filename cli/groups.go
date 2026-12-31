@@ -255,7 +255,7 @@ func (a *application) groupsCommand(ctx context.Context, args []string) result {
 		(args[0] == "select" && len(args) != 3) || !oneOf(args[0], "list", "show", "select", "unpin") {
 		return invalid("groups", groupsHelp)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
@@ -374,7 +374,7 @@ func (a *application) nodesCommand(ctx context.Context, args []string) result {
 		return invalid("nodes", nodesHelp)
 	}
 	op := "nodes " + args[0]
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

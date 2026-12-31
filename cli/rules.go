@@ -66,7 +66,7 @@ func (a *application) rulesCommand(ctx context.Context, args []string) result {
 			return invalid(op, "Use the fingerprint printed by zashboard rules list")
 		}
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

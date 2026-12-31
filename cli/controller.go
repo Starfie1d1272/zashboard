@@ -19,9 +19,10 @@ import (
 const bodyLimit = 8 << 20
 
 type controllerClient struct {
-	endpoint *url.URL
-	token    string
-	http     *http.Client
+	endpoint          *url.URL
+	token             string
+	http              *http.Client
+	discoveredVersion *controllerVersion
 }
 
 func newController(p profile, timeout time.Duration) (*controllerClient, *commandError) {
@@ -183,16 +184,26 @@ type readEvidence struct {
 	State  string `json:"state"`
 }
 
+func (c *controllerClient) readVersion(ctx context.Context) (controllerVersion, *commandError) {
+	var version controllerVersion
+	e := c.request(ctx, http.MethodGet, []string{"version"}, nil, nil, &version)
+	if e == nil && (version.Version == "" || len(version.Version) > 128 || strings.IndexFunc(version.Version, unicode.IsControl) >= 0 || (c.token != "" && strings.Contains(version.Version, c.token))) {
+		e = unknown("invalid_version", "Controller did not supply usable version evidence")
+	}
+	return version, e
+}
+
 func (a *application) observe(ctx context.Context, op string) result {
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
 	defer c.http.CloseIdleConnections()
 	var version controllerVersion
-	e = c.request(ctx, http.MethodGet, []string{"version"}, nil, nil, &version)
-	if e == nil && (version.Version == "" || len(version.Version) > 128 || strings.IndexFunc(version.Version, unicode.IsControl) >= 0 || (c.token != "" && strings.Contains(version.Version, c.token))) {
-		e = unknown("invalid_version", "Controller did not supply usable version evidence")
+	if c.discoveredVersion != nil {
+		version = *c.discoveredVersion
+	} else {
+		version, e = c.readVersion(ctx)
 	}
 	if e != nil {
 		return failed(op, p.ID, e)

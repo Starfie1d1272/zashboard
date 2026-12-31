@@ -55,7 +55,7 @@ func (s store) read(name string, dst any) error {
 		return err
 	}
 	if !info.Mode().IsRegular() || !privateStateFile(path, info) {
-		return errors.New("state file must be private and not a symlink")
+		return statePathError("CLI state file must be private, user-owned and regular, not a symlink")
 	}
 	f, err := os.Open(path)
 	if err != nil {

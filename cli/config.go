@@ -209,7 +209,7 @@ func (a *application) configFieldCommand(ctx context.Context, args []string) res
 			return failed(op, "", e)
 		}
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
@@ -358,7 +358,7 @@ func (a *application) configReload(ctx context.Context, args []string) result {
 			return failed(op, "", e)
 		}
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

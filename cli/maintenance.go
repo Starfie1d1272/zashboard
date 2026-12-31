@@ -64,12 +64,7 @@ func maintenanceMutationError(op, id string, e *commandError) result {
 }
 
 func maintenanceVersion(ctx context.Context, c *controllerClient) (controllerVersion, *commandError) {
-	var v controllerVersion
-	e := c.request(ctx, http.MethodGet, []string{"version"}, nil, nil, &v)
-	if e == nil && (v.Version == "" || len(v.Version) > 128 || strings.IndexFunc(v.Version, unicode.IsControl) >= 0 || (c.token != "" && strings.Contains(v.Version, c.token))) {
-		e = unknown("invalid_version", "Controller did not supply usable version evidence")
-	}
-	return v, e
+	return c.readVersion(ctx)
 }
 
 func maintenanceSmart(v controllerVersion) bool {
@@ -135,7 +130,7 @@ type maintenanceAck struct {
 }
 
 func (a *application) controllerMaintenancePost(ctx context.Context, op string, route []string, expectAck bool, data any, smart bool) result {
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
@@ -221,7 +216,7 @@ func (a *application) coreCommand(ctx context.Context, args []string) result {
 	if upgrade && !oneOf(channel, "release", "alpha") {
 		return invalid(op, "Specify --channel release or --channel alpha")
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

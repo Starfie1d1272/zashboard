@@ -50,7 +50,7 @@ func (a *application) historyInstall(ctx context.Context, args []string) result 
 		if options["controller"] || options["secret-env"] {
 			return invalid(op, "Choose --profile or explicit Controller URL and credential reference")
 		}
-		p, c, e := a.target()
+		p, c, e := a.target(ctx)
 		if e != nil {
 			return failed(op, p.ID, e)
 		}

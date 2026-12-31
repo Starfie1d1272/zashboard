@@ -72,7 +72,7 @@ func (a *application) dnsCommand(ctx context.Context, args []string) result {
 	if !ok {
 		return invalid(op, "Unsupported query type; see zashboard dns --help")
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}

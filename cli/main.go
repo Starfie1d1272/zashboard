@@ -205,7 +205,7 @@ Usage: zashboard [--json] [--profile ID] [--timeout 5s] COMMAND
   feedback add|list|export|clear         Manage explicitly written local feedback
   version                               Print product version and build identity
 
-Select a target with --profile ID or profile use ID. No target is selected automatically.
+Select a target with --profile ID or profile use ID. With no saved profiles, live commands try the local Mihomo Controller at http://127.0.0.1:9090; nothing is saved or scanned.
 ZASHBOARD_CONFIG_DIR selects isolated private state. On Windows choose a new direct LocalAppData child, not shared Temp.
 Machine JSON is UTF-8; explicitly decode as UTF-8 in Windows shells with a different code page.
 ZASHBOARD_FEEDBACK_HINT=0 hides development hints.
@@ -225,12 +225,13 @@ zashboard profile edit ID [--url URL | --socket PATH | --pipe PATH] [--token-env
 zashboard profile remove ID
 zashboard profile use ID
 
+With no saved profiles, live commands discover the default local Controller without saving a profile. For a different endpoint or required authentication, add a profile and choose it explicitly.
 An authenticated non-loopback HTTP Controller requires HTTPS. --token-env takes a variable name, not the token.
 Use ZASHBOARD_CONFIG_DIR for isolated private profiles. Windows PowerShell example:
   $env:ZASHBOARD_CONFIG_DIR = Join-Path ([Environment]::GetFolderPath('LocalApplicationData')) ("zashboard-task-" + [guid]::NewGuid())
 The CLI creates this private directory; writable ancestors are also checked. Avoid shared Temp.`,
-	"status":       "zashboard --profile ID [--json] status\nRead the Controller, not Internet reachability through its proxies.",
-	"capabilities": "zashboard --profile ID [--json] capabilities\nzashboard [--json] capabilities --local\nLocal lists built-in command help and edition offline. Reports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",
+	"status":       "zashboard [--profile ID] [--json] status\nRead the Controller, not Internet reachability through its proxies.",
+	"capabilities": "zashboard [--profile ID] [--json] capabilities\nzashboard [--json] capabilities --local\nLocal lists built-in command help and edition offline. Reports discovery for the selected Controller. Only GET /version and GET / are probed; other read/write/probe domains remain unknown.",
 	"feedback": `zashboard feedback add --expected TEXT --observed TEXT [--blocker TEXT] [--suggestion TEXT] [--domain DOMAIN] [--state STATE]
 zashboard feedback add --stdin
 zashboard feedback list [--json]

@@ -246,7 +246,7 @@ func (a *application) probeBatch(ctx context.Context, scope string, args []strin
 	if e != nil {
 		return failed(op, "", e)
 	}
-	p, c, e := a.target()
+	p, c, e := a.target(ctx)
 	if e != nil {
 		return failed(op, p.ID, e)
 	}
